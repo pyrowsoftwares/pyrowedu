@@ -28,7 +28,23 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
 
-      - name: Deploy to Firebase Hosting (pyrowedu)
+      - name: Check Firebase credentials
+        id: check_auth
+        env:
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PYROW_EDU != '' }}
+          HAS_TOKEN: ${{ secrets.FIREBASE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_SA" = "true" ]; then
+            echo "method=service_account" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "method=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing GitHub Secret: Add FIREBASE_SERVICE_ACCOUNT_PYROW_EDU (Service Account JSON) or FIREBASE_TOKEN in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Deploy to Firebase Hosting (Service Account)
+        if: steps.check_auth.outputs.method == 'service_account'
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
@@ -36,3 +52,7 @@ jobs:
           channelId: live
           projectId: pyrow-edu
           target: pyrowedu
+
+      - name: Deploy to Firebase Hosting (CLI Token)
+        if: steps.check_auth.outputs.method == 'token'
+        run: npx firebase-tools deploy --only hosting:pyrowedu --project pyrow-edu --token "${{ secrets.FIREBASE_TOKEN }}"
