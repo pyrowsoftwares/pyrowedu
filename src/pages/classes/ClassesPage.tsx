@@ -6,6 +6,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Section } from "@/types/database";
 import { formatDateIST } from "@/lib/utils";
+import { invalidateAllStudentData } from "@/lib/queryInvalidation";
 import { PageHeader, LoadingSkeleton, StatCard, StatusBadge, EmptyState } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -268,9 +269,7 @@ export function ClassesPage() {
     onSuccess: (count) => {
       toast.success(`Promoted ${count} student(s) while preserving historical enrollment records.`);
       setSelectedStudentIds([]);
-      qc.invalidateQueries({ queryKey: ["students-for-promotion"] });
-      qc.invalidateQueries({ queryKey: ["students"] });
-      qc.invalidateQueries({ queryKey: ["students-class-counts"] });
+      invalidateAllStudentData(qc);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Promotion failed"),
   });

@@ -17,6 +17,7 @@ import {
   Bell,
   Settings,
   ShieldCheck,
+  History,
   LogOut,
   ChevronDown,
   ChevronRight,
@@ -170,6 +171,12 @@ export const NAV_GROUPS: NavGroup[] = [
         to: "/users-roles",
         icon: <ShieldCheck className="h-4 w-4 shrink-0" />,
         roles: ["school_admin"],
+      },
+      {
+        label: "Audit Logs",
+        to: "/audit-logs",
+        icon: <History className="h-4 w-4 shrink-0" />,
+        roles: ["school_admin", "principal", "accountant"],
       },
       {
         label: "School Settings",

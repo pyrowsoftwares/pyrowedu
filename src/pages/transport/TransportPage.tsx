@@ -6,7 +6,10 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Driver, Vehicle, TransportRoute, TransportAssignment } from "@/types/database";
 import { formatINR, formatDateIST, todayIST } from "@/lib/utils";
+import { invalidateAllStudentData } from "@/lib/queryInvalidation";
+import { ensureCurrentMonthVanFee } from "@/lib/vanFeeHelper";
 import { PageHeader, LoadingState } from "@/components/common/PagePrimitives";
+import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -89,10 +92,16 @@ export function TransportPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("students")
-        .select("id, admission_number, first_name, last_name")
+        .select("id, admission_number, first_name, last_name, classes(name)")
         .eq("status", "active")
         .order("first_name");
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        admission_number: string;
+        first_name: string;
+        last_name: string;
+        classes: { name: string } | null;
+      }>;
     },
   });
 
@@ -168,24 +177,39 @@ export function TransportPage() {
       if (!profile?.school_id || !aStudentId || !aRouteId) throw new Error("Select student and route");
       const route = routes?.find((r) => r.id === aRouteId);
       if (!route) throw new Error("Route not found");
-      const { error } = await supabase.from("transport_assignments").insert({
-        school_id: profile.school_id,
-        student_id: aStudentId,
-        route_id: aRouteId,
-        vehicle_id: route.vehicle_id,
-        billing_frequency: aFreq,
-        monthly_fee: route.monthly_fee,
-        start_date: todayIST(),
-        status: "active",
-        created_by: user?.id,
-      });
+      const { data: newTa, error } = await supabase
+        .from("transport_assignments")
+        .insert({
+          school_id: profile.school_id,
+          student_id: aStudentId,
+          route_id: aRouteId,
+          vehicle_id: route.vehicle_id,
+          billing_frequency: aFreq,
+          monthly_fee: route.monthly_fee,
+          start_date: todayIST(),
+          status: "active",
+          created_by: user?.id,
+        })
+        .select("id")
+        .single();
       if (error) throw error;
       await supabase.from("students").update({ transport_required: true }).eq("id", aStudentId);
+      if (newTa?.id) {
+        await ensureCurrentMonthVanFee({
+          schoolId: profile.school_id,
+          studentId: aStudentId,
+          transportAssignmentId: newTa.id,
+          routeId: aRouteId,
+          frequency: aFreq,
+          monthlyFee: Number(route.monthly_fee),
+          userId: user?.id,
+        });
+      }
     },
     onSuccess: () => {
       toast.success("Student assigned to transport route");
       setAssignOpen(false);
-      qc.invalidateQueries({ queryKey: ["transport-assignments"] });
+      invalidateAllStudentData(qc);
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Assignment failed"),
   });
@@ -359,10 +383,12 @@ export function TransportPage() {
           <div className="space-y-3">
             <div className="space-y-1">
               <Label>Student</Label>
-              <Select value={aStudentId} onValueChange={setAStudentId}>
-                <SelectTrigger><SelectValue placeholder="Select student" /></SelectTrigger>
-                <SelectContent>{(students ?? []).map((s) => <SelectItem key={s.id} value={s.id}>{s.first_name} {s.last_name} ({s.admission_number})</SelectItem>)}</SelectContent>
-              </Select>
+              <StudentCombobox
+                students={students ?? []}
+                value={aStudentId}
+                onValueChange={setAStudentId}
+                placeholder="Search student by name or admission #..."
+              />
             </div>
             <div className="space-y-1">
               <Label>Route</Label>

@@ -9,7 +9,9 @@ import { Plus, Search, Download, Upload, Eye, Edit, Archive, Check } from "lucid
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Student } from "@/types/database";
-import { exportToExcel, todayIST } from "@/lib/utils";
+import { exportToExcel, formatINR, todayIST } from "@/lib/utils";
+import { invalidateAllFinanceData, invalidateAllStudentData } from "@/lib/queryInvalidation";
+import { ensureCurrentMonthVanFee } from "@/lib/vanFeeHelper";
 import {
   PageHeader,
   LoadingSkeleton,
@@ -84,6 +86,8 @@ export function StudentsPage() {
   const [editing, setEditing] = useState<Student | null>(null);
   const [viewing, setViewing] = useState<Student | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<Student | null>(null);
+  const [vanRouteId, setVanRouteId] = useState("");
+  const [vanFreq, setVanFreq] = useState<"monthly" | "quarterly" | "annual">("monthly");
 
   const canManage = hasRole(["school_admin", "principal", "receptionist"]);
 
@@ -107,6 +111,18 @@ export function StudentsPage() {
     queryKey: ["academic-years"],
     queryFn: async () => {
       const { data } = await supabase.from("academic_years").select("*").order("start_date", { ascending: false });
+      return data ?? [];
+    },
+  });
+
+  const { data: transportRoutes } = useQuery({
+    queryKey: ["transport-routes-active"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("transport_routes")
+        .select("id, route_name, vehicle_id, monthly_fee")
+        .eq("is_active", true)
+        .order("route_name");
       return data ?? [];
     },
   });
@@ -142,6 +158,8 @@ export function StudentsPage() {
   const openCreate = () => {
     setEditing(null);
     setStep(0);
+    setVanRouteId("");
+    setVanFreq("monthly");
     const currentYear = academicYears?.find((y) => y.is_current) ?? academicYears?.[0];
     form.reset({
       admission_number: "",
@@ -166,9 +184,23 @@ export function StudentsPage() {
     setFormOpen(true);
   };
 
-  const openEdit = (s: Student) => {
+  const openEdit = async (s: Student) => {
     setEditing(s);
     setStep(0);
+    setVanRouteId("");
+    setVanFreq("monthly");
+    if (s.transport_required) {
+      const { data: ta } = await supabase
+        .from("transport_assignments")
+        .select("route_id, billing_frequency")
+        .eq("student_id", s.id)
+        .eq("status", "active")
+        .maybeSingle();
+      if (ta) {
+        setVanRouteId(ta.route_id);
+        setVanFreq(ta.billing_frequency as "monthly" | "quarterly" | "annual");
+      }
+    }
     form.reset({
       admission_number: s.admission_number,
       first_name: s.first_name,
@@ -195,6 +227,11 @@ export function StudentsPage() {
   const saveMutation = useMutation({
     mutationFn: async (vals: StudentForm) => {
       if (!profile?.school_id) throw new Error("School missing");
+      const defaultYearId =
+        vals.academic_year_id ||
+        academicYears?.find((y) => y.is_current)?.id ||
+        academicYears?.[0]?.id ||
+        null;
       const payload = {
         school_id: profile.school_id,
         admission_number: vals.admission_number.trim(),
@@ -206,7 +243,7 @@ export function StudentsPage() {
         class_id: vals.class_id || null,
         section_id: vals.section_id || null,
         roll_number: vals.roll_number || null,
-        academic_year_id: vals.academic_year_id || null,
+        academic_year_id: defaultYearId,
         admission_date: vals.admission_date,
         father_name: vals.father_name || null,
         mother_name: vals.mother_name || null,
@@ -218,9 +255,26 @@ export function StudentsPage() {
         updated_by: user?.id,
       };
 
+      let studentId = editing?.id;
+
       if (editing) {
         const { error } = await supabase.from("students").update(payload).eq("id", editing.id);
         if (error) throw error;
+        if (payload.academic_year_id && payload.class_id) {
+          await supabase.from("student_enrollments").upsert(
+            {
+              school_id: profile.school_id,
+              student_id: editing.id,
+              academic_year_id: payload.academic_year_id,
+              class_id: payload.class_id,
+              section_id: payload.section_id,
+              roll_number: payload.roll_number,
+              status: "enrolled",
+              updated_by: user?.id,
+            },
+            { onConflict: "school_id,student_id,academic_year_id" }
+          );
+        }
       } else {
         const { data: inserted, error } = await supabase
           .from("students")
@@ -228,24 +282,141 @@ export function StudentsPage() {
           .select()
           .single();
         if (error) throw error;
+        studentId = inserted?.id;
+
         if (inserted && payload.academic_year_id && payload.class_id) {
-          await supabase.from("student_enrollments").upsert({
-            school_id: profile.school_id,
-            student_id: inserted.id,
-            academic_year_id: payload.academic_year_id,
-            class_id: payload.class_id,
-            section_id: payload.section_id,
-            roll_number: payload.roll_number,
-            status: "enrolled",
-            created_by: user?.id,
-          });
+          await supabase.from("student_enrollments").upsert(
+            {
+              school_id: profile.school_id,
+              student_id: inserted.id,
+              academic_year_id: payload.academic_year_id,
+              class_id: payload.class_id,
+              section_id: payload.section_id,
+              roll_number: payload.roll_number,
+              status: "enrolled",
+              created_by: user?.id,
+            },
+            { onConflict: "school_id,student_id,academic_year_id" }
+          );
+
+          // Auto-assign Class Fee Structure to Student Fees
+          const { data: classStruct } = await supabase
+            .from("fee_structures")
+            .select("id, name, frequency, total_amount")
+            .eq("school_id", profile.school_id)
+            .eq("class_id", payload.class_id)
+            .eq("academic_year_id", payload.academic_year_id)
+            .limit(1)
+            .maybeSingle();
+
+          if (classStruct) {
+            await supabase.from("student_fee_assignments").insert({
+              school_id: profile.school_id,
+              student_id: inserted.id,
+              academic_year_id: payload.academic_year_id,
+              fee_structure_id: classStruct.id,
+              title: classStruct.name,
+              frequency: classStruct.frequency || "annual",
+              base_amount: classStruct.total_amount,
+              discount_amount: 0,
+              late_fee_amount: 0,
+              due_date: todayIST(),
+              status: "pending",
+              created_by: user?.id,
+            });
+          }
+        }
+        if (inserted && payload.father_name) {
+          const { data: gData } = await supabase
+            .from("guardians")
+            .insert({
+              school_id: profile.school_id,
+              full_name: payload.father_name,
+              relation: "Father",
+              mobile: payload.guardian_contact || null,
+              created_by: user?.id,
+            })
+            .select("id")
+            .single();
+          if (gData?.id) {
+            await supabase.from("student_guardians").insert({
+              school_id: profile.school_id,
+              student_id: inserted.id,
+              guardian_id: gData.id,
+              is_primary: true,
+            });
+          }
+        }
+      }
+
+      // Connect or disconnect Van / Transport Assignment
+      if (studentId) {
+        if (payload.transport_required && vanRouteId) {
+          const route = (transportRoutes ?? []).find((r) => r.id === vanRouteId);
+          if (route) {
+            const { data: existingTa } = await supabase
+              .from("transport_assignments")
+              .select("id")
+              .eq("student_id", studentId)
+              .eq("status", "active")
+              .maybeSingle();
+
+            let taId = existingTa?.id;
+            if (existingTa) {
+              await supabase
+                .from("transport_assignments")
+                .update({
+                  route_id: route.id,
+                  vehicle_id: route.vehicle_id || null,
+                  billing_frequency: vanFreq,
+                  monthly_fee: route.monthly_fee,
+                  updated_by: user?.id,
+                })
+                .eq("id", existingTa.id);
+            } else {
+              const { data: newTa } = await supabase
+                .from("transport_assignments")
+                .insert({
+                  school_id: profile.school_id,
+                  student_id: studentId,
+                  route_id: route.id,
+                  vehicle_id: route.vehicle_id || null,
+                  billing_frequency: vanFreq,
+                  monthly_fee: route.monthly_fee,
+                  start_date: todayIST(),
+                  status: "active",
+                  created_by: user?.id,
+                })
+                .select("id")
+                .single();
+              taId = newTa?.id;
+            }
+            if (taId) {
+              await ensureCurrentMonthVanFee({
+                schoolId: profile.school_id,
+                studentId,
+                transportAssignmentId: taId,
+                routeId: route.id,
+                frequency: vanFreq,
+                monthlyFee: Number(route.monthly_fee),
+                userId: user?.id,
+              });
+            }
+          }
+        } else if (!payload.transport_required && editing) {
+          await supabase
+            .from("transport_assignments")
+            .update({ status: "inactive", end_date: todayIST(), updated_by: user?.id })
+            .eq("student_id", studentId)
+            .eq("status", "active");
         }
       }
     },
     onSuccess: () => {
-      toast.success(editing ? "Student updated successfully." : "Student created successfully.");
+      toast.success(editing ? "Student updated successfully." : "Student created and linked across modules.");
       setFormOpen(false);
-      qc.invalidateQueries({ queryKey: ["students"] });
+      invalidateAllStudentData(qc);
+      invalidateAllFinanceData(qc);
     },
     onError: () => toast.error("Unable to save student. Please check admission number and required fields."),
   });
@@ -261,7 +432,7 @@ export function StudentsPage() {
     onSuccess: () => {
       toast.success("Student archived.");
       setArchiveTarget(null);
-      qc.invalidateQueries({ queryKey: ["students"] });
+      invalidateAllStudentData(qc);
     },
   });
 
@@ -295,7 +466,7 @@ export function StudentsPage() {
       const { error } = await supabase.from("students").insert(payload);
       if (error) throw error;
       toast.success(`Imported ${payload.length} student(s).`);
-      qc.invalidateQueries({ queryKey: ["students"] });
+      invalidateAllStudentData(qc);
     } catch {
       toast.error("Bulk import failed. Please verify the spreadsheet columns.");
     } finally {
@@ -304,9 +475,9 @@ export function StudentsPage() {
   };
 
   const selectedClassId = form.watch("class_id");
-  const filteredSections = (sections ?? []).filter(
-    (sec) => !selectedClassId || sec.class_id === selectedClassId
-  );
+  const filteredSections = selectedClassId
+    ? (sections ?? []).filter((sec) => sec.class_id === selectedClassId)
+    : [];
   const vals = form.watch();
 
   return (
@@ -539,9 +710,19 @@ export function StudentsPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Section</Label>
-                  <Select value={vals.section_id || ""} onValueChange={(v) => form.setValue("section_id", v)}>
-                    <SelectTrigger><SelectValue placeholder="Select section" /></SelectTrigger>
-                    <SelectContent>{filteredSections.map((sec) => <SelectItem key={sec.id} value={sec.id}>{sec.name}</SelectItem>)}</SelectContent>
+                  <Select
+                    value={vals.section_id || ""}
+                    onValueChange={(v) => form.setValue("section_id", v)}
+                    disabled={!selectedClassId}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder={selectedClassId ? "Select section" : "Select class first"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {filteredSections.map((sec) => (
+                        <SelectItem key={sec.id} value={sec.id}>{sec.name}</SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-1"><Label>Roll Number</Label><Input {...form.register("roll_number")} /></div>
@@ -567,13 +748,53 @@ export function StudentsPage() {
                   <Checkbox
                     id="transport_req"
                     checked={vals.transport_required}
-                    onCheckedChange={(c) => form.setValue("transport_required", !!c)}
+                    onCheckedChange={(c) => {
+                      const checked = !!c;
+                      form.setValue("transport_required", checked);
+                      if (checked && !vanRouteId && (transportRoutes ?? []).length > 0) {
+                        setVanRouteId(transportRoutes![0].id);
+                      }
+                    }}
                   />
                   <Label htmlFor="transport_req">Student requires school van / bus transport</Label>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  After saving, you can assign a specific route and pickup point in Vehicles & Routes.
-                </p>
+
+                {vals.transport_required ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    <div className="space-y-1">
+                      <Label>Assign Transport Route</Label>
+                      <Select value={vanRouteId} onValueChange={setVanRouteId}>
+                        <SelectTrigger><SelectValue placeholder="Select route" /></SelectTrigger>
+                        <SelectContent>
+                          {(transportRoutes ?? []).length === 0 ? (
+                            <SelectItem value="_none" disabled>No active routes created yet</SelectItem>
+                          ) : (
+                            (transportRoutes ?? []).map((r) => (
+                              <SelectItem key={r.id} value={r.id}>
+                                {r.route_name} ({formatINR(r.monthly_fee)}/mo)
+                              </SelectItem>
+                            ))
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Van Billing Frequency</Label>
+                      <Select value={vanFreq} onValueChange={(v) => setVanFreq(v as typeof vanFreq)}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="monthly">Monthly</SelectItem>
+                          <SelectItem value="quarterly">Quarterly</SelectItem>
+                          <SelectItem value="annual">Annual</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Enable above to connect the student directly to a van route and monthly van fees.
+                  </p>
+                )}
               </div>
             )}
 

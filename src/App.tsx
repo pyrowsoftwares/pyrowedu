@@ -29,6 +29,7 @@ const ReportsPage = lazy(() => import("@/pages/reports/ReportsPage").then((m) =>
 const NotificationsPage = lazy(() => import("@/pages/notifications/NotificationsPage").then((m) => ({ default: m.NotificationsPage })));
 const SettingsPage = lazy(() => import("@/pages/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const UsersRolesPage = lazy(() => import("@/pages/settings/UsersRolesPage").then((m) => ({ default: m.UsersRolesPage })));
+const AuditLogsPage = lazy(() => import("@/pages/settings/AuditLogsPage").then((m) => ({ default: m.AuditLogsPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -79,6 +80,7 @@ export function App() {
                   <Route path="/notifications" element={<NotificationsPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/users-roles" element={<UsersRolesPage />} />
+                  <Route path="/audit-logs" element={<AuditLogsPage />} />
                 </Route>
               </Route>
 

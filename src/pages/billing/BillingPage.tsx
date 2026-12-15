@@ -1,14 +1,16 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Download, Printer, CreditCard, Receipt, Eye } from "lucide-react";
+import { Plus, Download, Printer, CreditCard, Receipt, Eye, Search } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Invoice, StudentFeeAssignment, VanFeeRecord } from "@/types/database";
-import { formatINR, formatDateIST, todayIST } from "@/lib/utils";
-import { downloadInvoicePDF } from "@/services/pdf";
+import { formatINR, formatDateIST, formatDateTimeIST, todayIST, downloadCSV } from "@/lib/utils";
+import { downloadInvoicePDF, printInvoicePDF, downloadReceiptPDF } from "@/services/pdf";
 import { PyrowLogo } from "@/components/common/PyrowLogo";
 import { PageHeader, LoadingSkeleton, EmptyState, StatCard, StatusBadge } from "@/components/common/PagePrimitives";
+import { FinanceNav } from "@/components/common/FinanceNav";
+import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,6 +37,8 @@ export function BillingPage() {
   const [payMethod, setPayMethod] = useState<"cash" | "upi" | "bank_transfer" | "cheque" | "card">("upi");
   const [payRef, setPayRef] = useState("");
   const [idemKey, setIdemKey] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const { data: invoices, isLoading } = useQuery({
     queryKey: ["invoices"],
@@ -53,10 +57,56 @@ export function BillingPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("students")
-        .select("id, admission_number, first_name, last_name")
+        .select("id, admission_number, first_name, last_name, classes(name)")
         .eq("status", "active")
         .order("first_name");
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        admission_number: string;
+        first_name: string;
+        last_name: string;
+        classes: { name: string } | null;
+      }>;
+    },
+  });
+
+  const {
+    data: invoicePayments = [],
+    isLoading: paymentsLoading,
+    isError: paymentsError,
+  } = useQuery({
+    queryKey: ["invoice-payments", viewInvoice?.id],
+    enabled: !!viewInvoice?.id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("payments")
+        .select(
+          "id, amount, payment_method, reference_number, payment_date, status, receipts(*), payment_allocations(id, allocated_amount, student_fee_assignments(title), van_fee_records(billing_period_label))"
+        )
+        .eq("invoice_id", viewInvoice!.id)
+        .order("payment_date", { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        amount: number;
+        payment_method: string;
+        reference_number: string | null;
+        payment_date: string;
+        status: string;
+        receipts: Array<{
+          id: string;
+          receipt_number: string;
+          receipt_date: string;
+          amount: number;
+          payment_method: string;
+        }>;
+        payment_allocations: Array<{
+          id: string;
+          allocated_amount: number;
+          student_fee_assignments: { title: string } | null;
+          van_fee_records: { billing_period_label: string } | null;
+        }>;
+      }>;
     },
   });
 
@@ -140,20 +190,68 @@ export function BillingPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Payment failed"),
   });
 
+  const today = todayIST();
+  const isInvoiceOverdue = (i: Invoice) =>
+    Boolean(i.due_date && i.due_date < today && Number(i.balance_amount) > 0 && (i.status === "unpaid" || i.status === "partial"));
+
   const totalInvoices = (invoices ?? []).length;
   const paidCount = (invoices ?? []).filter((i) => i.status === "paid").length;
-  const pendingCount = (invoices ?? []).filter((i) => i.status === "unpaid" || i.status === "partial").length;
-  const overdueCount = (invoices ?? []).filter(
-    (i) => i.due_date && i.due_date < todayIST() && Number(i.balance_amount) > 0
+  const overdueCount = (invoices ?? []).filter(isInvoiceOverdue).length;
+  const pendingCount = (invoices ?? []).filter(
+    (i) => (i.status === "unpaid" || i.status === "partial") && !isInvoiceOverdue(i)
   ).length;
+
+  const filteredInvoices = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (invoices ?? []).filter((inv) => {
+      if (statusFilter === "overdue") {
+        if (!isInvoiceOverdue(inv)) return false;
+      } else if (statusFilter === "pending_not_due") {
+        if ((inv.status !== "unpaid" && inv.status !== "partial") || isInvoiceOverdue(inv)) return false;
+      } else if (statusFilter !== "all" && inv.status !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const name = `${inv.students?.first_name ?? ""} ${inv.students?.last_name ?? ""}`.toLowerCase();
+      const adm = (inv.students?.admission_number ?? "").toLowerCase();
+      return (
+        inv.invoice_number.toLowerCase().includes(q) ||
+        name.includes(q) ||
+        adm.includes(q)
+      );
+    });
+  }, [invoices, search, statusFilter]);
+
+  const handleExportCSV = () => {
+    downloadCSV(
+      `invoices_${todayIST()}.csv`,
+      filteredInvoices.map((inv) => ({
+        InvoiceNumber: inv.invoice_number,
+        Student: `${inv.students?.first_name ?? ""} ${inv.students?.last_name ?? ""}`.trim(),
+        AdmissionNo: inv.students?.admission_number ?? "",
+        InvoiceDate: inv.invoice_date,
+        DueDate: inv.due_date ?? "",
+        Type: inv.invoice_type,
+        Total: inv.total_amount,
+        Paid: inv.paid_amount,
+        Balance: inv.balance_amount,
+        Status: inv.status,
+      }))
+    );
+  };
 
   return (
     <div className="space-y-6">
+      <FinanceNav />
       <PageHeader
         title="Billing & Invoices"
         description="Generate School Fee, Van Fee, or Combined Invoices with PDF download and print."
         actions={
           <>
+            <Button variant="outline" onClick={handleExportCSV} className="no-print">
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
             <Button variant="outline" onClick={() => window.print()} className="no-print">
               <Printer className="h-4 w-4" />
               Print
@@ -169,18 +267,72 @@ export function BillingPage() {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard title="Total Invoices" value={totalInvoices} icon={<Receipt className="h-5 w-5" />} />
-        <StatCard title="Paid Invoices" value={paidCount} icon={<Receipt className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
-        <StatCard title="Pending Invoices" value={pendingCount} icon={<Receipt className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
-        <StatCard title="Overdue Invoices" value={overdueCount} icon={<Receipt className="h-5 w-5" />} trendColor="text-red-600 dark:text-red-400 bg-red-500/10" />
+        <StatCard
+          title="Total Invoices"
+          value={totalInvoices}
+          subtitle="All generated invoices"
+          icon={<Receipt className="h-5 w-5" />}
+          onClick={() => setStatusFilter("all")}
+        />
+        <StatCard
+          title="Paid Invoices"
+          value={paidCount}
+          subtitle="Paid in full"
+          icon={<Receipt className="h-5 w-5" />}
+          trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+          onClick={() => setStatusFilter("paid")}
+        />
+        <StatCard
+          title="Pending (Not Due)"
+          value={pendingCount}
+          subtitle="Unpaid/partial within due date"
+          icon={<Receipt className="h-5 w-5" />}
+          trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10"
+          onClick={() => setStatusFilter("pending_not_due")}
+        />
+        <StatCard
+          title="Overdue Invoices"
+          value={overdueCount}
+          subtitle="Past due date with balance"
+          icon={<Receipt className="h-5 w-5" />}
+          trendColor="text-red-600 dark:text-red-400 bg-red-500/10"
+          onClick={() => setStatusFilter("overdue")}
+        />
       </div>
+
+      <Card className="no-print">
+        <CardContent className="p-4 flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+            <Input
+              placeholder="Search by invoice #, student name, or admission #..."
+              className="pl-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-full sm:w-44">
+              <SelectValue placeholder="Status" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="pending_not_due">Pending (Not Due)</SelectItem>
+              <SelectItem value="unpaid">Unpaid</SelectItem>
+              <SelectItem value="partial">Partial</SelectItem>
+              <SelectItem value="paid">Paid</SelectItem>
+              <SelectItem value="overdue">Overdue</SelectItem>
+            </SelectContent>
+          </Select>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
             <LoadingSkeleton rows={6} />
-          ) : (invoices ?? []).length === 0 ? (
-            <EmptyState title="No invoices yet" description="Generate an invoice from a student's pending school or van fees." />
+          ) : filteredInvoices.length === 0 ? (
+            <EmptyState title="No invoices found" description="Try adjusting your filters or generate an invoice from pending fees." />
           ) : (
             <Table>
               <TableHeader>
@@ -198,7 +350,7 @@ export function BillingPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(invoices ?? []).map((inv) => (
+                {filteredInvoices.map((inv) => (
                   <TableRow key={inv.id}>
                     <TableCell className="font-mono text-xs font-semibold text-primary">{inv.invoice_number}</TableCell>
                     <TableCell className="font-medium">
@@ -215,6 +367,9 @@ export function BillingPage() {
                     <TableCell className="text-right space-x-1 no-print">
                       <Button variant="ghost" size="icon" title="View Invoice" onClick={() => setViewInvoice(inv)}>
                         <Eye className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" title="Print Invoice PDF" onClick={() => printInvoicePDF(inv, school)}>
+                        <Printer className="h-4 w-4" />
                       </Button>
                       <Button variant="ghost" size="icon" title="Download PDF" onClick={() => downloadInvoicePDF(inv, school)}>
                         <Download className="h-4 w-4" />
@@ -292,14 +447,104 @@ export function BillingPage() {
                 <div className="text-emerald-600 dark:text-emerald-400">Paid: <strong>{formatINR(viewInvoice.paid_amount)}</strong></div>
                 <div className="text-base font-bold text-primary">Balance Due: {formatINR(viewInvoice.balance_amount)}</div>
               </div>
+
+              {Number(viewInvoice.paid_amount) > 0 && (
+                <div className="space-y-2 border-t border-border pt-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Payments &amp; Paid Items
+                  </h4>
+                  {paymentsLoading ? (
+                    <p className="text-xs text-muted-foreground">Loading payment details...</p>
+                  ) : paymentsError ? (
+                    <p className="text-xs text-destructive">Unable to load payment details.</p>
+                  ) : invoicePayments.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No individual payment records linked to this invoice.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {invoicePayments.map((p) => {
+                        const rec = p.receipts?.[0];
+                        return (
+                          <div
+                            key={p.id}
+                            className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {rec?.receipt_number || "Payment"}
+                                </span>
+                                <span className="text-muted-foreground">
+                                  {formatDateTimeIST(p.payment_date)}
+                                </span>
+                                <span className="uppercase text-muted-foreground">
+                                  • {p.payment_method.replace("_", " ")}
+                                  {p.reference_number ? ` (${p.reference_number})` : ""}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-foreground">
+                                  {formatINR(p.amount)}
+                                </span>
+                                {rec && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-6 w-6"
+                                    title="Download Receipt PDF"
+                                    onClick={() =>
+                                      downloadReceiptPDF(
+                                        {
+                                          ...(rec as unknown as Parameters<typeof downloadReceiptPDF>[0]),
+                                          students: viewInvoice.students,
+                                          invoices: { invoice_number: viewInvoice.invoice_number },
+                                        },
+                                        school
+                                      )
+                                    }
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                            {p.payment_allocations && p.payment_allocations.length > 0 && (
+                              <div className="pl-2 border-l-2 border-emerald-500/40 space-y-0.5 text-muted-foreground">
+                                {p.payment_allocations.map((al) => (
+                                  <div key={al.id} className="flex justify-between">
+                                    <span>
+                                      Applied to:{" "}
+                                      <strong className="text-foreground">
+                                        {al.student_fee_assignments?.title ||
+                                          (al.van_fee_records?.billing_period_label
+                                            ? `Van Fee (${al.van_fee_records.billing_period_label})`
+                                            : "Fee Item")}
+                                      </strong>
+                                    </span>
+                                    <span>{formatINR(al.allocated_amount)}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => window.print()}><Printer className="h-4 w-4" />Print</Button>
             {viewInvoice && (
-              <Button variant="outline" onClick={() => downloadInvoicePDF(viewInvoice, school)}>
-                <Download className="h-4 w-4" />Download PDF
-              </Button>
+              <>
+                <Button variant="outline" onClick={() => printInvoicePDF(viewInvoice, school, invoicePayments)}>
+                  <Printer className="h-4 w-4" />Print
+                </Button>
+                <Button variant="outline" onClick={() => downloadInvoicePDF(viewInvoice, school, invoicePayments)}>
+                  <Download className="h-4 w-4" />Download PDF
+                </Button>
+              </>
             )}
             {canManage && viewInvoice && viewInvoice.balance_amount > 0 && (
               <Button onClick={() => {
@@ -322,14 +567,12 @@ export function BillingPage() {
           <div className="space-y-4">
             <div className="space-y-1">
               <Label>Select Student</Label>
-              <Select value={studentId} onValueChange={(v) => { setStudentId(v); setSelectedSchoolFees([]); setSelectedVanFees([]); }}>
-                <SelectTrigger><SelectValue placeholder="Choose student" /></SelectTrigger>
-                <SelectContent>
-                  {(students ?? []).map((s) => (
-                    <SelectItem key={s.id} value={s.id}>{s.first_name} {s.last_name} ({s.admission_number})</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <StudentCombobox
+                students={students ?? []}
+                value={studentId}
+                onValueChange={(v) => { setStudentId(v); setSelectedSchoolFees([]); setSelectedVanFees([]); }}
+                placeholder="Search student by name or admission #..."
+              />
             </div>
 
             {studentId && (

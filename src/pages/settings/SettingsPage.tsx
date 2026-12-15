@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Save, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -9,10 +9,12 @@ import { PageHeader } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function SettingsPage() {
   const { school, profile, user, refreshAuth } = useAuth();
+  const qc = useQueryClient();
   const [name, setName] = useState(school?.name || "");
   const [phone, setPhone] = useState(school?.phone || "");
   const [email, setEmail] = useState(school?.email || "");
@@ -20,6 +22,38 @@ export function SettingsPage() {
   const [city, setCity] = useState(school?.city || "");
   const [state, setState] = useState(school?.state || "");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
+
+  const [invoicePrefix, setInvoicePrefix] = useState("INV");
+  const [receiptPrefix, setReceiptPrefix] = useState("REC");
+  const [admissionPrefix, setAdmissionPrefix] = useState("ADM");
+  const [employeePrefix, setEmployeePrefix] = useState("EMP");
+  const [lateFeePerDay, setLateFeePerDay] = useState("0");
+  const [autoGenVanFees, setAutoGenVanFees] = useState(true);
+
+  const { data: schoolSettings } = useQuery({
+    queryKey: ["school-settings", school?.id],
+    enabled: !!school?.id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("school_settings")
+        .select("*")
+        .eq("school_id", school!.id)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  useEffect(() => {
+    if (schoolSettings) {
+      setInvoicePrefix(schoolSettings.invoice_prefix || "INV");
+      setReceiptPrefix(schoolSettings.receipt_prefix || "REC");
+      setAdmissionPrefix(schoolSettings.admission_prefix || "ADM");
+      setEmployeePrefix(schoolSettings.employee_prefix || "EMP");
+      setLateFeePerDay(String(schoolSettings.default_late_fee_per_day ?? 0));
+      setAutoGenVanFees(Boolean(schoolSettings.auto_generate_van_fees ?? true));
+    }
+  }, [schoolSettings]);
 
   useEffect(() => {
     if (school) {
@@ -57,6 +91,33 @@ export function SettingsPage() {
       toast.success("School settings updated");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Update failed"),
+  });
+
+  const saveFinanceSettingsMutation = useMutation({
+    mutationFn: async () => {
+      if (!school) return;
+      const { error } = await supabase
+        .from("school_settings")
+        .upsert(
+          {
+            school_id: school.id,
+            invoice_prefix: invoicePrefix.trim().toUpperCase() || "INV",
+            receipt_prefix: receiptPrefix.trim().toUpperCase() || "REC",
+            admission_prefix: admissionPrefix.trim().toUpperCase() || "ADM",
+            employee_prefix: employeePrefix.trim().toUpperCase() || "EMP",
+            default_late_fee_per_day: parseFloat(lateFeePerDay) || 0,
+            auto_generate_van_fees: autoGenVanFees,
+            updated_by: user?.id,
+          },
+          { onConflict: "school_id" }
+        );
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["school-settings", school?.id] });
+      toast.success("Finance & prefix customization saved");
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to save finance settings"),
   });
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -112,6 +173,51 @@ export function SettingsPage() {
           <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
             <Save className="h-4 w-4" />
             Save Settings
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Finance, Prefixes & Billing Customization</CardTitle>
+          <CardDescription>
+            Customize invoice/receipt numbering prefixes, default late fee rules, and monthly van fee automation.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <Label>Invoice Prefix</Label>
+              <Input value={invoicePrefix} onChange={(e) => setInvoicePrefix(e.target.value)} placeholder="INV" />
+            </div>
+            <div className="space-y-1">
+              <Label>Receipt Prefix</Label>
+              <Input value={receiptPrefix} onChange={(e) => setReceiptPrefix(e.target.value)} placeholder="REC" />
+            </div>
+            <div className="space-y-1">
+              <Label>Admission Number Prefix</Label>
+              <Input value={admissionPrefix} onChange={(e) => setAdmissionPrefix(e.target.value)} placeholder="ADM" />
+            </div>
+            <div className="space-y-1">
+              <Label>Employee ID Prefix</Label>
+              <Input value={employeePrefix} onChange={(e) => setEmployeePrefix(e.target.value)} placeholder="EMP" />
+            </div>
+            <div className="space-y-1">
+              <Label>Default Late Fee Per Day (₹)</Label>
+              <Input type="number" min="0" step="0.01" value={lateFeePerDay} onChange={(e) => setLateFeePerDay(e.target.value)} />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border p-3 mt-1">
+              <div>
+                <Label className="text-sm">Auto-Generate Monthly Van Fees</Label>
+                <p className="text-xs text-muted-foreground">Automatically prepare monthly transport fee records</p>
+              </div>
+              <Switch checked={autoGenVanFees} onCheckedChange={setAutoGenVanFees} />
+            </div>
+          </div>
+
+          <Button onClick={() => saveFinanceSettingsMutation.mutate()} disabled={saveFinanceSettingsMutation.isPending}>
+            <Save className="h-4 w-4" />
+            Save Finance Customization
           </Button>
         </CardContent>
       </Card>

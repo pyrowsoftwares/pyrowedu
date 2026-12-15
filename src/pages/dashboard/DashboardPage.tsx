@@ -81,7 +81,7 @@ export function DashboardPage() {
         supabase.from("students").select("id, admission_number, first_name, last_name, admission_date, classes(name)").eq("status", "active").order("created_at", { ascending: false }).limit(5),
         supabase.from("payments").select("id, amount, payment_method, payment_date, students(first_name, last_name)").eq("status", "completed").order("payment_date", { ascending: false }).limit(5),
         supabase.from("students").select("classes(name)").eq("status", "active"),
-        supabase.from("academic_years").select("name").eq("is_current", true).maybeSingle(),
+        supabase.from("academic_years").select("name").eq("is_current", true).limit(1).maybeSingle(),
       ]);
 
       const schoolFees = schoolFeesRes.data ?? [];

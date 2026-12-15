@@ -1,14 +1,17 @@
-import React, { useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CalendarPlus, Bus, Users, Route, IndianRupee } from "lucide-react";
+import { CalendarPlus, Bus, Users, Route, IndianRupee, Search, Trash2, CreditCard } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { VanFeeRecord } from "@/types/database";
 import { formatINR, formatDateIST } from "@/lib/utils";
 import { PageHeader, LoadingSkeleton, StatCard, EmptyState, StatusBadge } from "@/components/common/PagePrimitives";
+import { FinanceNav } from "@/components/common/FinanceNav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -21,13 +24,18 @@ const MONTHS = [
 
 export function VanFeesPage() {
   const { hasRole } = useAuth();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const canManage = hasRole(["school_admin", "accountant", "transport_manager"]);
 
   const now = new Date();
   const [genOpen, setGenOpen] = useState(false);
+  const checkedPeriodsRef = useRef<Set<string>>(new Set());
   const [month, setMonth] = useState(String(now.getMonth() + 1));
   const [year, setYear] = useState(String(now.getFullYear()));
+  const [filterMonth, setFilterMonth] = useState(String(now.getMonth() + 1));
+  const [filterYear, setFilterYear] = useState(String(now.getFullYear()));
+  const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [routeFilter, setRouteFilter] = useState("all");
 
@@ -51,8 +59,19 @@ export function VanFeesPage() {
   });
 
   const { data: vanFees, isLoading } = useQuery({
-    queryKey: ["van-fees", statusFilter, routeFilter],
+    queryKey: ["van-fees", statusFilter, routeFilter, filterMonth, filterYear],
     queryFn: async () => {
+      if (canManage && filterMonth !== "all" && filterYear !== "all") {
+        const key = `${filterYear}-${filterMonth}`;
+        if (!checkedPeriodsRef.current.has(key)) {
+          checkedPeriodsRef.current.add(key);
+          await supabase.rpc("rpc_generate_monthly_van_fees", {
+            p_month: parseInt(filterMonth, 10),
+            p_year: parseInt(filterYear, 10),
+          });
+        }
+      }
+
       let q = supabase
         .from("van_fee_records")
         .select("*, students(id, admission_number, first_name, last_name, classes(name)), transport_routes(route_name)")
@@ -60,6 +79,8 @@ export function VanFeesPage() {
         .order("billing_month", { ascending: false });
       if (statusFilter !== "all") q = q.eq("status", statusFilter);
       if (routeFilter !== "all") q = q.eq("route_id", routeFilter);
+      if (filterMonth !== "all") q = q.eq("billing_month", parseInt(filterMonth, 10));
+      if (filterYear !== "all") q = q.eq("billing_year", parseInt(filterYear, 10));
       const { data, error } = await q;
       if (error) throw error;
       return (data ?? []) as VanFeeRecord[];
@@ -85,11 +106,42 @@ export function VanFeesPage() {
     onError: () => toast.error("Unable to generate van fees. Please try again."),
   });
 
-  const collected = (vanFees ?? []).reduce((s, r) => s + Number(r.paid_amount), 0);
-  const pending = (vanFees ?? []).reduce((s, r) => s + Number(r.balance_amount), 0);
+  const deleteVanFeeMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from("van_fee_records").delete().eq("id", id).eq("paid_amount", 0);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Unpaid van fee record deleted.");
+      qc.invalidateQueries({ queryKey: ["van-fees"] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to delete van fee record."),
+  });
+
+  const filteredVanFees = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return vanFees ?? [];
+    return (vanFees ?? []).filter((v) => {
+      const name = `${v.students?.first_name ?? ""} ${v.students?.last_name ?? ""}`.toLowerCase();
+      const adm = (v.students?.admission_number ?? "").toLowerCase();
+      return name.includes(q) || adm.includes(q);
+    });
+  }, [vanFees, search]);
+
+  const collected = filteredVanFees.reduce((s, r) => s + Number(r.paid_amount), 0);
+  const pending = filteredVanFees
+    .filter((r) => r.status !== "waived")
+    .reduce((s, r) => s + Number(r.balance_amount), 0);
+  const periodTitle =
+    filterMonth === "all"
+      ? filterYear === "all"
+        ? "All Periods"
+        : `Year ${filterYear}`
+      : `${MONTHS[parseInt(filterMonth, 10) - 1]}${filterYear === "all" ? "" : ` ${filterYear}`}`;
 
   return (
     <div className="space-y-6">
+      <FinanceNav />
       <PageHeader
         title="Van Fees"
         description="Track month-wise transport fees separately from school fees."
@@ -105,22 +157,49 @@ export function VanFeesPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard title="Students Using Transport" value={activeTransportCount ?? 0} icon={<Users className="h-5 w-5" />} />
-        <StatCard title="Monthly Van Fee Collection" value={formatINR(collected)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
-        <StatCard title="Pending Van Fees" value={formatINR(pending)} icon={<Bus className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
+        <StatCard title={`${periodTitle} Collection`} value={formatINR(collected)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
+        <StatCard title={`${periodTitle} Pending`} value={formatINR(pending)} icon={<Bus className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
         <StatCard title="Active Routes" value={(routes ?? []).length} icon={<Route className="h-5 w-5" />} />
       </div>
 
       <Card>
-        <CardContent className="p-4 flex flex-wrap gap-3 justify-end">
+        <CardContent className="p-4 flex flex-wrap gap-3 items-center">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+            <Input
+              placeholder="Search student name or admission #..."
+              className="pl-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select value={filterMonth} onValueChange={setFilterMonth}>
+            <SelectTrigger className="w-40"><SelectValue placeholder="All Months" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Months</SelectItem>
+              {MONTHS.map((m, idx) => (
+                <SelectItem key={m} value={String(idx + 1)}>{m}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={filterYear} onValueChange={setFilterYear}>
+            <SelectTrigger className="w-32"><SelectValue placeholder="Year" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Years</SelectItem>
+              <SelectItem value="2025">2025</SelectItem>
+              <SelectItem value="2026">2026</SelectItem>
+              <SelectItem value="2027">2027</SelectItem>
+            </SelectContent>
+          </Select>
           <Select value={routeFilter} onValueChange={setRouteFilter}>
-            <SelectTrigger className="w-48"><SelectValue placeholder="All Routes" /></SelectTrigger>
+            <SelectTrigger className="w-44"><SelectValue placeholder="All Routes" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Routes</SelectItem>
               {(routes ?? []).map((r) => <SelectItem key={r.id} value={r.id}>{r.route_name}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-44"><SelectValue placeholder="Payment Status" /></SelectTrigger>
+            <SelectTrigger className="w-40"><SelectValue placeholder="Payment Status" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Status</SelectItem>
               <SelectItem value="pending">Pending</SelectItem>
@@ -135,8 +214,8 @@ export function VanFeesPage() {
         <CardContent className="p-0">
           {isLoading ? (
             <LoadingSkeleton rows={6} />
-          ) : (vanFees ?? []).length === 0 ? (
-            <EmptyState title="No van fees generated" description="Assign students to routes and generate monthly van fees." />
+          ) : filteredVanFees.length === 0 ? (
+            <EmptyState title="No van fees found" description="Adjust month/year filters or generate monthly van fees." />
           ) : (
             <Table>
               <TableHeader>
@@ -149,10 +228,11 @@ export function VanFeesPage() {
                   <TableHead className="text-right">Pending Amount</TableHead>
                   <TableHead>Due Date</TableHead>
                   <TableHead>Status</TableHead>
+                  {canManage && <TableHead className="text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(vanFees ?? []).map((v) => (
+                {filteredVanFees.map((v) => (
                   <TableRow key={v.id}>
                     <TableCell className="font-medium">
                       {v.students?.first_name} {v.students?.last_name}
@@ -160,11 +240,48 @@ export function VanFeesPage() {
                     </TableCell>
                     <TableCell>{v.transport_routes?.route_name || "-"}</TableCell>
                     <TableCell>{v.billing_period_label}</TableCell>
-                    <TableCell className="text-right">{formatINR(v.net_amount)}</TableCell>
+                    <TableCell className="text-right">
+                      <div>{formatINR(v.net_amount)}</div>
+                      {Number(v.late_fee_amount) > 0 && (
+                        <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                          incl. {formatINR(v.late_fee_amount)} prev unpaid
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right text-emerald-600 dark:text-emerald-400">{formatINR(v.paid_amount)}</TableCell>
                     <TableCell className="text-right font-semibold">{formatINR(v.balance_amount)}</TableCell>
                     <TableCell>{formatDateIST(v.due_date)}</TableCell>
-                    <TableCell><StatusBadge status={v.status} /></TableCell>
+                    <TableCell>
+                      <StatusBadge status={v.status === "pending" ? "not_paid" : v.status} />
+                    </TableCell>
+                    {canManage && (
+                      <TableCell className="text-right space-x-1">
+                        {Number(v.balance_amount) > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              navigate(
+                                `/fees?collectStudentId=${v.student_id}&collectVanFeeId=${v.id}&collectBalance=${v.balance_amount}`
+                              )
+                            }
+                          >
+                            <CreditCard className="h-3.5 w-3.5" />
+                            Collect
+                          </Button>
+                        )}
+                        {Number(v.paid_amount) === 0 && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Delete unpaid van fee record"
+                            onClick={() => deleteVanFeeMutation.mutate(v.id)}
+                          >
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        )}
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>

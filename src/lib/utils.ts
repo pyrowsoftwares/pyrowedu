@@ -71,3 +71,26 @@ export function exportToExcel<T extends Record<string, unknown>>(
   XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   XLSX.writeFile(workbook, `${fileName}.xlsx`);
 }
+
+export function downloadCSV<T extends Record<string, unknown>>(
+  fileName: string,
+  rows: T[]
+) {
+  if (rows.length === 0) return;
+  const headers = Object.keys(rows[0]);
+  const escape = (val: unknown) => {
+    const str = String(val ?? "");
+    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const lines = [
+    headers.join(","),
+    ...rows.map((r) => headers.map((h) => escape(r[h])).join(",")),
+  ];
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}

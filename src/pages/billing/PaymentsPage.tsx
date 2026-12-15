@@ -1,13 +1,15 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, RotateCcw } from "lucide-react";
+import { Download, RotateCcw, Search, CreditCard, CheckCircle2, IndianRupee } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Payment } from "@/types/database";
-import { formatINR, formatDateTimeIST } from "@/lib/utils";
+import { formatINR, formatDateTimeIST, todayIST, downloadCSV } from "@/lib/utils";
 import { downloadReceiptPDF } from "@/services/pdf";
-import { PageHeader, LoadingState, EmptyState } from "@/components/common/PagePrimitives";
+import { PageHeader, LoadingState, EmptyState, StatCard } from "@/components/common/PagePrimitives";
+import { FinanceNav } from "@/components/common/FinanceNav";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,6 +26,9 @@ export function PaymentsPage() {
   const [refundPayment, setRefundPayment] = useState<Payment | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  const [search, setSearch] = useState("");
+  const [methodFilter, setMethodFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const { data: payments, isLoading } = useQuery({
     queryKey: ["payments"],
@@ -60,19 +65,104 @@ export function PaymentsPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Refund failed"),
   });
 
+  const filteredPayments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (payments ?? []).filter((p) => {
+      if (methodFilter !== "all" && p.payment_method !== methodFilter) return false;
+      if (statusFilter !== "all" && p.status !== statusFilter) return false;
+      if (!q) return true;
+      const recNo = (p.receipts?.[0]?.receipt_number ?? "").toLowerCase();
+      const invNo = (p.invoices?.invoice_number ?? "").toLowerCase();
+      const name = `${p.students?.first_name ?? ""} ${p.students?.last_name ?? ""}`.toLowerCase();
+      const adm = (p.students?.admission_number ?? "").toLowerCase();
+      return recNo.includes(q) || invNo.includes(q) || name.includes(q) || adm.includes(q);
+    });
+  }, [payments, search, methodFilter, statusFilter]);
+
+  const totalCollected = (payments ?? []).reduce((acc, p) => acc + Number(p.amount), 0);
+  const completedCount = (payments ?? []).filter((p) => p.status === "completed").length;
+  const refundedCount = (payments ?? []).filter((p) => p.status !== "completed").length;
+
+  const handleExportCSV = () => {
+    downloadCSV(
+      `payments_${todayIST()}.csv`,
+      filteredPayments.map((p) => ({
+        ReceiptNumber: p.receipts?.[0]?.receipt_number ?? "",
+        DateTime: p.payment_date,
+        Student: `${p.students?.first_name ?? ""} ${p.students?.last_name ?? ""}`.trim(),
+        AdmissionNo: p.students?.admission_number ?? "",
+        InvoiceNumber: p.invoices?.invoice_number ?? "Direct",
+        Method: p.payment_method,
+        Amount: p.amount,
+        Status: p.status,
+      }))
+    );
+  };
+
   return (
     <div className="space-y-6">
+      <FinanceNav />
       <PageHeader
         title="Payments & Receipts"
         description="Immutable payment history, receipt PDF downloads, and controlled refund processing."
+        actions={
+          <Button variant="outline" onClick={handleExportCSV}>
+            <Download className="h-4 w-4" />
+            Export CSV
+          </Button>
+        }
       />
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard title="Total Collected" value={formatINR(totalCollected)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
+        <StatCard title="Completed Payments" value={completedCount} icon={<CheckCircle2 className="h-5 w-5" />} />
+        <StatCard title="Refunded / Partial" value={refundedCount} icon={<CreditCard className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
+      </div>
+
+      <Card>
+        <CardContent className="p-4 flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+            <Input
+              placeholder="Search by receipt #, invoice #, student name, or admission #..."
+              className="pl-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select value={methodFilter} onValueChange={setMethodFilter}>
+            <SelectTrigger className="w-full sm:w-44">
+              <SelectValue placeholder="Method" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Methods</SelectItem>
+              <SelectItem value="cash">Cash</SelectItem>
+              <SelectItem value="upi">UPI</SelectItem>
+              <SelectItem value="bank_transfer">Bank Transfer</SelectItem>
+              <SelectItem value="cheque">Cheque</SelectItem>
+              <SelectItem value="card">Card</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-full sm:w-44">
+              <SelectValue placeholder="Status" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="completed">Completed</SelectItem>
+              <SelectItem value="partially_refunded">Partially Refunded</SelectItem>
+              <SelectItem value="refunded">Refunded</SelectItem>
+            </SelectContent>
+          </Select>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
             <LoadingState />
-          ) : (payments ?? []).length === 0 ? (
-            <EmptyState title="No payments recorded" description="Collect payments against invoices from the Billing & Invoices module." />
+          ) : filteredPayments.length === 0 ? (
+            <EmptyState title="No payments found" description="Try adjusting your filters or collect payments against invoices." />
           ) : (
             <Table>
               <TableHeader>
@@ -88,7 +178,7 @@ export function PaymentsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(payments ?? []).map((p) => {
+                {filteredPayments.map((p) => {
                   const rec = p.receipts?.[0];
                   return (
                     <TableRow key={p.id}>

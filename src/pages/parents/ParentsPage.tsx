@@ -4,7 +4,9 @@ import { toast } from "sonner";
 import { Plus, Link2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
+import { invalidateAllStudentData } from "@/lib/queryInvalidation";
 import { PageHeader, LoadingState, EmptyState } from "@/components/common/PagePrimitives";
+import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -46,10 +48,16 @@ export function ParentsPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("students")
-        .select("id, admission_number, first_name, last_name")
+        .select("id, admission_number, first_name, last_name, classes(name)")
         .eq("status", "active")
         .order("first_name");
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        admission_number: string;
+        first_name: string;
+        last_name: string;
+        classes: { name: string } | null;
+      }>;
     },
   });
 
@@ -91,7 +99,7 @@ export function ParentsPage() {
     onSuccess: () => {
       toast.success("Child linked to parent");
       setLinkOpen(false);
-      qc.invalidateQueries({ queryKey: ["guardians"] });
+      invalidateAllStudentData(qc);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Link failed"),
   });
@@ -209,16 +217,12 @@ export function ParentsPage() {
           <DialogHeader><DialogTitle>Link Child to Parent</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <Label>Select Student</Label>
-            <Select value={selectedStudentId} onValueChange={setSelectedStudentId}>
-              <SelectTrigger><SelectValue placeholder="Choose student" /></SelectTrigger>
-              <SelectContent>
-                {(students ?? []).map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.first_name} {s.last_name} ({s.admission_number})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <StudentCombobox
+              students={students ?? []}
+              value={selectedStudentId}
+              onValueChange={setSelectedStudentId}
+              placeholder="Search student by name or admission #..."
+            />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setLinkOpen(false)}>Cancel</Button>
