@@ -38,6 +38,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    setLoading(true);
     try {
       const { data: prof } = await supabase
         .from("user_profiles")
@@ -106,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, s) => {
+      if (s?.user?.id) setLoading(true);
       setSession(s);
       setUser(s?.user ?? null);
       loadUserContext(s?.user?.id ?? null);
