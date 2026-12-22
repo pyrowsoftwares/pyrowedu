@@ -102,6 +102,8 @@ export function VanFeesPage() {
       );
       setGenOpen(false);
       qc.invalidateQueries({ queryKey: ["van-fees"] });
+      qc.invalidateQueries({ queryKey: ["pending-van-fees"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
     },
     onError: () => toast.error("Unable to generate van fees. Please try again."),
   });
@@ -114,6 +116,8 @@ export function VanFeesPage() {
     onSuccess: () => {
       toast.success("Unpaid van fee record deleted.");
       qc.invalidateQueries({ queryKey: ["van-fees"] });
+      qc.invalidateQueries({ queryKey: ["pending-van-fees"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to delete van fee record."),
   });

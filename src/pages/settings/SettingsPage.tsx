@@ -3,11 +3,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Save, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import {
+  isValidEmail,
+  isValidPhone,
+  parseNonNegativeNumber,
+  PREFIX_REGEX,
+  validateFileUpload,
+  validateRequiredText,
+} from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import { uploadPrivateFile, getSignedFileUrl } from "@/services/storage";
 import { PageHeader } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -72,6 +81,10 @@ export function SettingsPage() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!school) return;
+      const nameErr = validateRequiredText(name, "School Name", 2, 120);
+      if (nameErr) throw new Error(nameErr);
+      if (phone.trim() && !isValidPhone(phone)) throw new Error("Enter a valid 10-digit phone number.");
+      if (email.trim() && !isValidEmail(email)) throw new Error("Enter a valid school email address.");
       const { error } = await supabase
         .from("schools")
         .update({
@@ -96,16 +109,26 @@ export function SettingsPage() {
   const saveFinanceSettingsMutation = useMutation({
     mutationFn: async () => {
       if (!school) return;
+      const inv = invoicePrefix.trim().toUpperCase();
+      const rec = receiptPrefix.trim().toUpperCase();
+      const adm = admissionPrefix.trim().toUpperCase();
+      const emp = employeePrefix.trim().toUpperCase();
+      if (!inv || !PREFIX_REGEX.test(inv) || inv.length > 10) throw new Error("Invoice Prefix must be 1–10 letters, numbers, or hyphens.");
+      if (!rec || !PREFIX_REGEX.test(rec) || rec.length > 10) throw new Error("Receipt Prefix must be 1–10 letters, numbers, or hyphens.");
+      if (!adm || !PREFIX_REGEX.test(adm) || adm.length > 10) throw new Error("Admission Prefix must be 1–10 letters, numbers, or hyphens.");
+      if (!emp || !PREFIX_REGEX.test(emp) || emp.length > 10) throw new Error("Employee Prefix must be 1–10 letters, numbers, or hyphens.");
+      const parsedLateFee = lateFeePerDay.trim() === "" ? 0 : parseNonNegativeNumber(lateFeePerDay);
+      if (parsedLateFee === null) throw new Error("Default Late Fee Per Day must be 0 or greater.");
       const { error } = await supabase
         .from("school_settings")
         .upsert(
           {
             school_id: school.id,
-            invoice_prefix: invoicePrefix.trim().toUpperCase() || "INV",
-            receipt_prefix: receiptPrefix.trim().toUpperCase() || "REC",
-            admission_prefix: admissionPrefix.trim().toUpperCase() || "ADM",
-            employee_prefix: employeePrefix.trim().toUpperCase() || "EMP",
-            default_late_fee_per_day: parseFloat(lateFeePerDay) || 0,
+            invoice_prefix: inv,
+            receipt_prefix: rec,
+            admission_prefix: adm,
+            employee_prefix: emp,
+            default_late_fee_per_day: parsedLateFee,
             auto_generate_van_fees: autoGenVanFees,
             updated_by: user?.id,
           },
@@ -123,6 +146,12 @@ export function SettingsPage() {
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !profile?.school_id) return;
+    const fileErr = validateFileUpload(file, ["image/*"], 2);
+    if (fileErr) {
+      toast.error(fileErr);
+      e.target.value = "";
+      return;
+    }
     try {
       const path = await uploadPrivateFile("school-logos", profile.school_id, file, "logo");
       const { error } = await supabase
@@ -161,9 +190,9 @@ export function SettingsPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1"><Label>School Name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Phone</Label><Input value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Email</Label><Input value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+            <div className="space-y-1"><Label>School Name *</Label><Input required value={name} onChange={(e) => setName(e.target.value)} /></div>
+            <div className="space-y-1"><Label>Phone</Label><PhoneInput value={phone} onValueChange={setPhone} /></div>
+            <div className="space-y-1"><Label>Email</Label><Input type="email" placeholder="info@school.edu.in" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
             <div className="space-y-1"><Label>City</Label><Input value={city} onChange={(e) => setCity(e.target.value)} /></div>
             <div className="space-y-1"><Label>State</Label><Input value={state} onChange={(e) => setState(e.target.value)} /></div>
             <div className="space-y-1"><Label>Timezone / Currency</Label><Input disabled value="Asia/Kolkata • INR (₹)" /></div>

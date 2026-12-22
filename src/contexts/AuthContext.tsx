@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 import type { AppRoleName, School, UserProfile } from "@/types/database";
@@ -27,9 +27,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [roles, setRoles] = useState<AppRoleName[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const loadedUidRef = useRef<string | null>(null);
 
-  const loadUserContext = useCallback(async (uid: string | null) => {
+  const loadUserContext = useCallback(async (uid: string | null, silent = false) => {
     if (!uid) {
+      loadedUidRef.current = null;
       setProfile(null);
       setSchool(null);
       setRoles([]);
@@ -38,7 +40,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    setLoading(true);
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const { data: prof } = await supabase
         .from("user_profiles")
@@ -88,6 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setPermissions([]);
       }
+      loadedUidRef.current = uid;
     } catch (err) {
       console.error("Failed to load user context:", err);
     } finally {
@@ -106,11 +111,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, s) => {
-      if (s?.user?.id) setLoading(true);
+    } = supabase.auth.onAuthStateChange((event, s) => {
+      const nextUid = s?.user?.id ?? null;
       setSession(s);
       setUser(s?.user ?? null);
-      loadUserContext(s?.user?.id ?? null);
+
+      // Avoid showing full-screen loader on tab switch or background token refresh for the same user
+      if (event === "TOKEN_REFRESHED" || (nextUid && loadedUidRef.current === nextUid)) {
+        return;
+      }
+
+      loadUserContext(nextUid);
     });
 
     return () => {

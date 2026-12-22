@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Lock, Mail, User, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { isValidEmail } from "@/lib/validation";
 import { PyrowLogo } from "@/components/common/PyrowLogo";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Button } from "@/components/ui/button";
@@ -22,19 +23,28 @@ export function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedEmail = email.trim();
+    if (!isValidEmail(trimmedEmail)) {
+      toast.error("Please enter a valid email address.");
+      return;
+    }
+    if (mode !== "forgot" && password.length < 6) {
+      toast.error("Password must be at least 6 characters.");
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === "login") {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        const { error } = await supabase.auth.signInWithPassword({ email: trimmedEmail, password });
         if (error) throw error;
         toast.success("Welcome back to PyrowEdu Pro!");
         navigate("/dashboard");
       } else if (mode === "signup") {
         const { data, error } = await supabase.auth.signUp({
-          email,
+          email: trimmedEmail,
           password,
           options: {
-            data: { full_name: fullName.trim() || email.split("@")[0] },
+            data: { full_name: fullName.trim() || trimmedEmail.split("@")[0] },
           },
         });
         if (error) throw error;
@@ -46,7 +56,7 @@ export function LoginPage() {
           setMode("login");
         }
       } else {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
           redirectTo: `${window.location.origin}/reset-password`,
         });
         if (error) throw error;

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Download, Printer, CreditCard, Receipt, Eye, Search } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { parsePositiveNumber } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Invoice, StudentFeeAssignment, VanFeeRecord } from "@/types/database";
 import { formatINR, formatDateIST, formatDateTimeIST, todayIST, downloadCSV } from "@/lib/utils";
@@ -165,14 +166,17 @@ export function BillingPage() {
   const recordPaymentMutation = useMutation({
     mutationFn: async () => {
       if (!payInvoice) throw new Error("No invoice selected");
-      const amt = parseFloat(payAmount);
-      if (!amt || amt <= 0) throw new Error("Enter valid payment amount");
+      const amt = parsePositiveNumber(payAmount);
+      if (amt === null) throw new Error("Enter a payment amount greater than 0.");
+      if (amt > Number(payInvoice.balance_amount)) {
+        throw new Error(`Payment amount cannot exceed the invoice balance (${formatINR(Number(payInvoice.balance_amount))}).`);
+      }
       const { data, error } = await supabase.rpc("rpc_record_payment", {
         p_student_id: payInvoice.student_id,
         p_invoice_id: payInvoice.id,
         p_amount: amt,
         p_payment_method: payMethod,
-        p_reference_number: payRef || null,
+        p_reference_number: payRef.trim() || null,
         p_idempotency_key: idemKey,
       });
       if (error) throw error;

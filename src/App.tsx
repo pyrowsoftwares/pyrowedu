@@ -6,7 +6,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { ProtectedRoute } from "@/routes/ProtectedRoute";
 import { AppLayout } from "@/components/layout/AppLayout";
-import { LoadingState } from "@/components/common/PagePrimitives";
+import { FullScreenLoader } from "@/components/common/FullScreenLoader";
 
 const LoginPage = lazy(() => import("@/pages/auth/LoginPage").then((m) => ({ default: m.LoginPage })));
 const ResetPasswordPage = lazy(() => import("@/pages/auth/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })));
@@ -50,7 +50,7 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <Suspense fallback={<LoadingState message="Loading PyrowEdu Pro..." />}>
+          <Suspense fallback={<FullScreenLoader message="Loading PyrowEdu Pro..." />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />

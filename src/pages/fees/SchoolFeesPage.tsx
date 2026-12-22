@@ -4,6 +4,11 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, IndianRupee, CreditCard, CheckCircle2, Download, Search, Trash2, Tag } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import {
+  parseNonNegativeNumber,
+  parsePositiveNumber,
+  validateRequiredText,
+} from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { FeeStructure, Receipt, StudentFeeAssignment, VanFeeRecord } from "@/types/database";
 import { formatINR, formatDateIST, todayIST, downloadCSV } from "@/lib/utils";
@@ -152,10 +157,22 @@ export function SchoolFeesPage() {
 
   const createStructureMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !structName || !structClassId || !structYearId) {
-        throw new Error("Fill all structure fields");
-      }
-      const total = structItems.reduce((sum, i) => sum + (parseFloat(i.amount) || 0), 0);
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(structName, "Structure Name", 2, 100);
+      if (nameErr) throw new Error(nameErr);
+      if (!structClassId || !structYearId) throw new Error("Select both class and academic year.");
+      const validItems = structItems
+        .filter((i) => i.category_id && String(i.amount).trim() !== "")
+        .map((i) => {
+          const amt = parsePositiveNumber(i.amount);
+          if (amt === null) throw new Error("Each fee item amount must be greater than 0.");
+          return {
+            category_id: i.category_id,
+            amount: amt,
+          };
+        });
+      if (validItems.length === 0) throw new Error("Add at least one fee category with an amount greater than 0.");
+      const total = validItems.reduce((sum, i) => sum + i.amount, 0);
       const { data: fs, error } = await supabase
         .from("fee_structures")
         .insert({
@@ -171,18 +188,14 @@ export function SchoolFeesPage() {
         .single();
       if (error) throw error;
 
-      const items = structItems
-        .filter((i) => i.category_id && parseFloat(i.amount) > 0)
-        .map((i) => ({
-          school_id: profile.school_id!,
-          fee_structure_id: fs.id,
-          fee_category_id: i.category_id,
-          amount: parseFloat(i.amount),
-        }));
-      if (items.length > 0) {
-        const { error: itemErr } = await supabase.from("fee_structure_items").insert(items);
-        if (itemErr) throw itemErr;
-      }
+      const items = validItems.map((i) => ({
+        school_id: profile.school_id!,
+        fee_structure_id: fs.id,
+        fee_category_id: i.category_id,
+        amount: i.amount,
+      }));
+      const { error: itemErr } = await supabase.from("fee_structure_items").insert(items);
+      if (itemErr) throw itemErr;
     },
     onSuccess: () => {
       toast.success("Class fee structure saved.");
@@ -191,15 +204,21 @@ export function SchoolFeesPage() {
       setStructItems([]);
       qc.invalidateQueries({ queryKey: ["fee-structures"] });
     },
-    onError: () => toast.error("Unable to save fee structure."),
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to save fee structure."),
   });
 
   const assignFeeMutation = useMutation({
     mutationFn: async () => {
       if (!profile?.school_id) throw new Error("School context missing");
-      const baseAmt = parseFloat(assignAmount) || 0;
-      const discAmt = parseFloat(assignDiscount) || 0;
-      const lateAmt = parseFloat(assignLateFee) || 0;
+      const titleErr = validateRequiredText(assignTitle, "Fee Title", 2, 120);
+      if (titleErr) throw new Error(titleErr);
+      const baseAmt = parsePositiveNumber(assignAmount);
+      if (baseAmt === null) throw new Error("Fee amount must be greater than 0.");
+      const discAmt = assignDiscount.trim() === "" ? 0 : parseNonNegativeNumber(assignDiscount);
+      if (discAmt === null) throw new Error("Discount amount must be 0 or greater.");
+      if (discAmt > baseAmt) throw new Error("Discount amount cannot exceed the base fee amount.");
+      const lateAmt = assignLateFee.trim() === "" ? 0 : parseNonNegativeNumber(assignLateFee);
+      if (lateAmt === null) throw new Error("Late fee amount must be 0 or greater.");
 
       if (assignMode === "student") {
         if (!assignStudentId) throw new Error("Select a student");
@@ -250,7 +269,7 @@ export function SchoolFeesPage() {
     onSuccess: (count) => {
       toast.success(count > 1 ? `Fee assigned to ${count} students.` : "Fee assigned to student.");
       setAssignOpen(false);
-      qc.invalidateQueries({ queryKey: ["student-fee-assignments"] });
+      invalidateAllFinanceData(qc);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to assign fee."),
   });
@@ -262,7 +281,7 @@ export function SchoolFeesPage() {
     },
     onSuccess: () => {
       toast.success("Fee assignment deleted.");
-      qc.invalidateQueries({ queryKey: ["student-fee-assignments"] });
+      invalidateAllFinanceData(qc);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to delete fee assignment."),
   });
@@ -310,14 +329,19 @@ export function SchoolFeesPage() {
 
   const createDiscountMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !discountName.trim() || !discountValue) {
-        throw new Error("Enter discount name and value");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(discountName, "Discount Name", 2, 100);
+      if (nameErr) throw new Error(nameErr);
+      const val = parsePositiveNumber(discountValue);
+      if (val === null) throw new Error("Discount value must be greater than 0.");
+      if (discountType === "percentage" && val > 100) {
+        throw new Error("Percentage discount cannot exceed 100%.");
       }
       const { error } = await supabase.from("fee_discounts").insert({
         school_id: profile.school_id,
         name: discountName.trim(),
         discount_type: discountType,
-        value: parseFloat(discountValue) || 0,
+        value: val,
         is_active: true,
       });
       if (error) throw error;
@@ -361,13 +385,16 @@ export function SchoolFeesPage() {
 
   const collectPaymentMutation = useMutation({
     mutationFn: async () => {
-      const amt = parseFloat(payAmount);
+      const amt = parsePositiveNumber(payAmount);
       if (!payStudentId) throw new Error("Select a student");
       if (selectedSchoolFeeIds.length === 0 && selectedVanFeeIds.length === 0) {
         throw new Error("Select at least one School Fee or Van Fee");
       }
-      if (!amt || amt <= 0) {
-        throw new Error("Enter a valid payment amount");
+      if (amt === null) {
+        throw new Error("Enter a valid payment amount greater than 0.");
+      }
+      if (selectedTotalBalance > 0 && amt > selectedTotalBalance) {
+        throw new Error(`Payment amount cannot exceed the total selected balance (${formatINR(selectedTotalBalance)}).`);
       }
 
       // 1. Generate Invoice in Billing & Invoices for all selected School & Van fees

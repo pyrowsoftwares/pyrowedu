@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Download, RotateCcw, Search, CreditCard, CheckCircle2, IndianRupee } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { parsePositiveNumber } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Payment } from "@/types/database";
 import { formatINR, formatDateTimeIST, todayIST, downloadCSV } from "@/lib/utils";
@@ -45,9 +46,15 @@ export function PaymentsPage() {
   const refundMutation = useMutation({
     mutationFn: async () => {
       if (!refundPayment) throw new Error("No payment selected");
-      const amt = parseFloat(refundAmount);
-      if (!amt || amt <= 0 || !refundReason.trim()) {
-        throw new Error("Enter valid refund amount and reason");
+      const amt = parsePositiveNumber(refundAmount);
+      if (amt === null) {
+        throw new Error("Enter a refund amount greater than 0.");
+      }
+      if (amt > Number(refundPayment.amount)) {
+        throw new Error(`Refund amount cannot exceed the original payment amount (${formatINR(Number(refundPayment.amount))}).`);
+      }
+      if (!refundReason.trim() || refundReason.trim().length < 3) {
+        throw new Error("Enter a refund reason (at least 3 characters).");
       }
       const { error } = await supabase.rpc("rpc_process_refund", {
         p_payment_id: refundPayment.id,

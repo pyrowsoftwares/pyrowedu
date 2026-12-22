@@ -3,6 +3,13 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Bus } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import {
+  isValidPhone,
+  parseNonNegativeNumber,
+  parsePositiveInteger,
+  validateRequiredText,
+  VEHICLE_NUMBER_REGEX,
+} from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Driver, Vehicle, TransportRoute, TransportAssignment } from "@/types/database";
 import { formatINR, formatDateIST, todayIST } from "@/lib/utils";
@@ -12,6 +19,7 @@ import { PageHeader, LoadingState } from "@/components/common/PagePrimitives";
 import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -107,12 +115,17 @@ export function TransportPage() {
 
   const addDriver = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !dName || !dMobile || !dLicense) throw new Error("Fill required fields");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(dName, "Driver Name", 2, 120);
+      if (nameErr) throw new Error(nameErr);
+      if (!dMobile.trim() || !isValidPhone(dMobile)) throw new Error("Enter a valid 10-digit driver mobile number.");
+      const licErr = validateRequiredText(dLicense, "License Number", 4, 40);
+      if (licErr) throw new Error(licErr);
       const { error } = await supabase.from("drivers").insert({
         school_id: profile.school_id,
         full_name: dName.trim(),
         mobile: dMobile.trim(),
-        license_number: dLicense.trim(),
+        license_number: dLicense.trim().toUpperCase(),
         created_by: user?.id,
       });
       if (error) throw error;
@@ -128,12 +141,16 @@ export function TransportPage() {
 
   const addVehicle = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !vNumber) throw new Error("Vehicle number required");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const num = vNumber.trim().toUpperCase();
+      if (!num || !VEHICLE_NUMBER_REGEX.test(num)) throw new Error("Enter a valid vehicle registration number (4–20 characters).");
+      const cap = parsePositiveInteger(vCap);
+      if (cap === null || cap > 120) throw new Error("Seating capacity must be a whole number between 1 and 120.");
       const { error } = await supabase.from("vehicles").insert({
         school_id: profile.school_id,
-        vehicle_number: vNumber.trim().toUpperCase(),
+        vehicle_number: num,
         vehicle_type: vType,
-        seating_capacity: parseInt(vCap, 10) || 20,
+        seating_capacity: cap,
         driver_id: vDriverId || null,
         insurance_expiry: vInsExp || null,
         created_by: user?.id,
@@ -151,13 +168,19 @@ export function TransportPage() {
 
   const addRoute = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !rName || !rStart) throw new Error("Route name & starting point required");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(rName, "Route Name", 2, 100);
+      if (nameErr) throw new Error(nameErr);
+      const startErr = validateRequiredText(rStart, "Starting Point", 2, 100);
+      if (startErr) throw new Error(startErr);
+      const fee = rFee.trim() === "" ? 0 : parseNonNegativeNumber(rFee);
+      if (fee === null) throw new Error("Monthly Fee must be 0 or greater.");
       const { error } = await supabase.from("transport_routes").insert({
         school_id: profile.school_id,
         route_name: rName.trim(),
         starting_point: rStart.trim(),
         ending_point: rEnd.trim(),
-        monthly_fee: parseFloat(rFee) || 0,
+        monthly_fee: fee,
         vehicle_id: rVehicleId || null,
         created_by: user?.id,
       });
@@ -168,6 +191,7 @@ export function TransportPage() {
       setRouteOpen(false);
       setRName(""); setRStart("");
       qc.invalidateQueries({ queryKey: ["transport-routes"] });
+      qc.invalidateQueries({ queryKey: ["transport-routes-active"] });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -323,9 +347,9 @@ export function TransportPage() {
         <DialogContent>
           <DialogHeader><DialogTitle>Add Driver</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <div className="space-y-1"><Label>Full Name</Label><Input value={dName} onChange={(e) => setDName(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Mobile</Label><Input value={dMobile} onChange={(e) => setDMobile(e.target.value)} /></div>
-            <div className="space-y-1"><Label>License Number</Label><Input value={dLicense} onChange={(e) => setDLicense(e.target.value)} /></div>
+            <div className="space-y-1"><Label>Full Name *</Label><Input required value={dName} onChange={(e) => setDName(e.target.value)} /></div>
+            <div className="space-y-1"><Label>Mobile *</Label><PhoneInput required value={dMobile} onValueChange={setDMobile} /></div>
+            <div className="space-y-1"><Label>License Number *</Label><Input required value={dLicense} onChange={(e) => setDLicense(e.target.value)} /></div>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setDriverOpen(false)}>Cancel</Button><Button onClick={() => addDriver.mutate()}>Save</Button></DialogFooter>
         </DialogContent>

@@ -3,11 +3,13 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { Building2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { CODE_REGEX, isValidPhone, validateRequiredText } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import { PyrowLogo } from "@/components/common/PyrowLogo";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -26,11 +28,20 @@ export function OnboardingPage() {
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nameErr = validateRequiredText(schoolName, "School Name", 2, 120);
+    if (nameErr) return toast.error(nameErr);
+    const trimmedCode = schoolCode.trim().toUpperCase();
+    if (!trimmedCode || trimmedCode.length < 2 || trimmedCode.length > 20 || !CODE_REGEX.test(trimmedCode)) {
+      return toast.error("School Code must be 2–20 letters, numbers, hyphens, or underscores.");
+    }
+    if (phone.trim() && !isValidPhone(phone)) {
+      return toast.error("Enter a valid 10-digit contact phone number.");
+    }
     setSubmitting(true);
     try {
       const { error } = await supabase.rpc("bootstrap_school_admin", {
         p_school_name: schoolName.trim(),
-        p_school_code: schoolCode.trim().toUpperCase(),
+        p_school_code: trimmedCode,
         p_phone: phone.trim() || null,
         p_city: city.trim() || null,
       });
@@ -88,11 +99,7 @@ export function OnboardingPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Contact Phone</Label>
-                <Input
-                  placeholder="+91 98765 43210"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                />
+                <PhoneInput value={phone} onValueChange={setPhone} />
               </div>
             </div>
             <div className="space-y-1.5">

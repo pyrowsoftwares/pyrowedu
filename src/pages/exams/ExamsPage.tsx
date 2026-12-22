@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Save, Printer } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { parseNonNegativeNumber, validateRequiredText } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import { PageHeader, LoadingState } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
@@ -105,7 +106,9 @@ export function ExamsPage() {
   const createExam = useMutation({
     mutationFn: async () => {
       const targetYear = yearId || years?.[0]?.id;
-      if (!profile?.school_id || !examName || !targetYear) throw new Error("Fill exam name and academic year");
+      const nameErr = validateRequiredText(examName, "Exam Name", 2, 120);
+      if (nameErr) throw new Error(nameErr);
+      if (!profile?.school_id || !targetYear) throw new Error("Select an academic year.");
       const { error } = await supabase.from("exams").insert({
         school_id: profile.school_id,
         academic_year_id: targetYear,
@@ -131,23 +134,28 @@ export function ExamsPage() {
       }
       const subj = subjects?.find((s) => s.id === selectedSubjectId);
       const maxM = subj?.max_marks ?? 100;
-      const rows = classStudents
-        .filter((s) => marksMap[s.id] !== undefined && marksMap[s.id] !== "")
-        .map((s) => {
-          const obt = parseFloat(marksMap[s.id]) || 0;
-          return {
-            school_id: profile.school_id!,
-            exam_id: selectedExamId,
-            student_id: s.id,
-            subject_id: selectedSubjectId,
-            marks_obtained: obt,
-            max_marks: maxM,
-            grade: computeGrade(obt, maxM),
-            created_by: user?.id,
-            updated_by: user?.id,
-          };
-        });
-      if (rows.length === 0) throw new Error("Enter marks for at least one student");
+      const entries = classStudents.filter((s) => marksMap[s.id] !== undefined && String(marksMap[s.id]).trim() !== "");
+      if (entries.length === 0) throw new Error("Enter marks for at least one student");
+      const rows = entries.map((s) => {
+        const obt = parseNonNegativeNumber(marksMap[s.id]);
+        if (obt === null) {
+          throw new Error(`Invalid marks for ${s.first_name} ${s.last_name}. Enter a number between 0 and ${maxM}.`);
+        }
+        if (obt > maxM) {
+          throw new Error(`Marks for ${s.first_name} ${s.last_name} (${obt}) cannot exceed maximum marks (${maxM}).`);
+        }
+        return {
+          school_id: profile.school_id!,
+          exam_id: selectedExamId,
+          student_id: s.id,
+          subject_id: selectedSubjectId,
+          marks_obtained: obt,
+          max_marks: maxM,
+          grade: computeGrade(obt, maxM),
+          created_by: user?.id,
+          updated_by: user?.id,
+        };
+      });
       const { error } = await supabase
         .from("student_marks")
         .upsert(rows, { onConflict: "exam_id,student_id,subject_id" });

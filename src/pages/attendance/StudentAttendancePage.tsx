@@ -58,35 +58,96 @@ export function StudentAttendancePage() {
     },
   });
 
-  const { data: existingAtt } = useQuery({
-    queryKey: ["student-att-existing", date, classId],
-    enabled: !!classId && !!date,
+  const {
+    data: existingAtt,
+    isLoading: isLoadingAtt,
+    isFetching: isFetchingAtt,
+  } = useQuery({
+    queryKey: ["student-att-existing", profile?.school_id, date, classId],
+    enabled: !!profile?.school_id && !!classId && !!date,
+    staleTime: 0,
     queryFn: async () => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("student_attendance")
         .select("student_id, status")
-        .eq("attendance_date", date)
-        .eq("class_id", classId);
+        .eq("school_id", profile!.school_id!)
+        .eq("attendance_date", date);
+      if (error) throw error;
       return data ?? [];
     },
   });
 
   useEffect(() => {
+    if (!students || existingAtt === undefined) return;
     const next: Record<string, AttStatus> = {};
-    for (const s of students ?? []) next[s.id] = "present";
-    for (const a of existingAtt ?? []) next[a.student_id] = a.status as AttStatus;
+    for (const s of students) next[s.id] = "present";
+    for (const a of existingAtt) {
+      if (a.student_id in next) {
+        next[a.student_id] = a.status as AttStatus;
+      }
+    }
     setMarks(next);
-  }, [students, existingAtt]);
+  }, [students, existingAtt, date]);
+
+  const saveOneMutation = useMutation({
+    mutationFn: async ({
+      student,
+      status,
+      targetDate,
+    }: {
+      student: { id: string; class_id: string | null; section_id: string | null };
+      status: AttStatus;
+      targetDate: string;
+    }) => {
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const { error } = await supabase
+        .from("student_attendance")
+        .upsert(
+          {
+            school_id: profile.school_id,
+            student_id: student.id,
+            class_id: student.class_id,
+            section_id: student.section_id,
+            attendance_date: targetDate,
+            status,
+            created_by: user?.id,
+            updated_by: user?.id,
+          },
+          { onConflict: "school_id,student_id,attendance_date" }
+        );
+      if (error) throw error;
+      return { studentId: student.id, status, targetDate };
+    },
+    onSuccess: ({ studentId, status, targetDate }) => {
+      qc.setQueryData(
+        ["student-att-existing", profile?.school_id, targetDate, classId],
+        (prev: Array<{ student_id: string; status: string }> | undefined) => {
+          const map = new Map<string, string>();
+          for (const item of prev ?? []) map.set(item.student_id, item.status);
+          map.set(studentId, status);
+          return Array.from(map.entries()).map(([student_id, s]) => ({ student_id, status: s }));
+        }
+      );
+      toast.success(`Marked ${status} for ${targetDate}`);
+    },
+    onError: (err, vars) => {
+      toast.error(err instanceof Error ? err.message : "Failed to save attendance");
+      qc.invalidateQueries({
+        queryKey: ["student-att-existing", profile?.school_id, vars.targetDate, classId],
+      });
+    },
+  });
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !students || students.length === 0) return;
+      if (!profile?.school_id || !students || students.length === 0) return null;
+      const savedDate = date;
       const rows = students.map((s) => ({
         school_id: profile.school_id!,
         student_id: s.id,
         class_id: s.class_id,
         section_id: s.section_id,
-        attendance_date: date,
+        attendance_date: savedDate,
         status: marks[s.id] || "present",
         created_by: user?.id,
         updated_by: user?.id,
@@ -95,10 +156,23 @@ export function StudentAttendancePage() {
         .from("student_attendance")
         .upsert(rows, { onConflict: "school_id,student_id,attendance_date" });
       if (error) throw error;
+      return { savedDate, rows };
     },
-    onSuccess: () => {
-      toast.success("Student attendance saved");
-      qc.invalidateQueries({ queryKey: ["student-att-existing"] });
+    onSuccess: (res) => {
+      if (!res) return;
+      toast.success(`Student attendance saved for ${res.savedDate}`);
+      qc.setQueryData(
+        ["student-att-existing", profile?.school_id, res.savedDate, classId],
+        (prev: Array<{ student_id: string; status: string }> | undefined) => {
+          const map = new Map<string, string>();
+          for (const item of prev ?? []) map.set(item.student_id, item.status);
+          for (const r of res.rows) map.set(r.student_id, r.status);
+          return Array.from(map.entries()).map(([student_id, status]) => ({ student_id, status }));
+        }
+      );
+      qc.invalidateQueries({
+        queryKey: ["student-att-existing", profile?.school_id, res.savedDate, classId],
+      });
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to save attendance"),
   });
@@ -146,7 +220,7 @@ export function StudentAttendancePage() {
 
       {!classId ? (
         <EmptyState title="Select a class" description="Choose a class and date to mark or review student attendance." />
-      ) : isLoading ? (
+      ) : isLoading || isLoadingAtt || isFetchingAtt ? (
         <LoadingState />
       ) : (
         <Card>
@@ -175,8 +249,11 @@ export function StudentAttendancePage() {
                             size="sm"
                             variant={marks[s.id] === st ? "default" : "outline"}
                             className="capitalize h-7 text-xs"
-                            disabled={!canManage}
-                            onClick={() => setMarks((p) => ({ ...p, [s.id]: st }))}
+                            disabled={!canManage || saveOneMutation.isPending}
+                            onClick={() => {
+                              setMarks((p) => ({ ...p, [s.id]: st }));
+                              saveOneMutation.mutate({ student: s, status: st, targetDate: date });
+                            }}
                           >
                             {st}
                           </Button>

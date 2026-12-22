@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, ArrowUpRight, BookOpen, Layers, Users, Calendar, Edit, CheckCircle2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { CODE_REGEX, isValidIsoDate, parsePositiveInteger, validateRequiredText } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Section } from "@/types/database";
 import { formatDateIST } from "@/lib/utils";
@@ -127,14 +128,18 @@ export function ClassesPage() {
 
   const addClassMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !newClassName.trim() || !newClassCode.trim()) {
-        throw new Error("Class name and code are required");
-      }
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(newClassName, "Class Name", 1, 60);
+      if (nameErr) throw new Error(nameErr);
+      const code = newClassCode.trim().toUpperCase();
+      if (!code || !CODE_REGEX.test(code)) throw new Error("Class Code must contain only letters, numbers, hyphens, or underscores.");
+      const order = parsePositiveInteger(newClassOrder);
+      if (order === null || order > 500) throw new Error("Display order must be a whole number between 1 and 500.");
       const { error } = await supabase.from("classes").insert({
         school_id: profile.school_id,
         name: newClassName.trim(),
-        code: newClassCode.trim().toUpperCase(),
-        display_order: parseInt(newClassOrder, 10) || 15,
+        code,
+        display_order: order,
         created_by: user?.id,
       });
       if (error) throw error;
@@ -151,15 +156,17 @@ export function ClassesPage() {
 
   const saveSectionMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !secClassId || !secName.trim()) {
-        throw new Error("Fill required fields");
-      }
+      if (!profile?.school_id || !secClassId) throw new Error("Select a class.");
+      const secErr = validateRequiredText(secName, "Section Name", 1, 20);
+      if (secErr) throw new Error(secErr);
+      const cap = parsePositiveInteger(secCapacity);
+      if (cap === null || cap > 200) throw new Error("Section capacity must be a whole number between 1 and 200.");
       if (editingSection) {
         const { error } = await supabase
           .from("sections")
           .update({
             name: secName.trim().toUpperCase(),
-            capacity: Number(secCapacity),
+            capacity: cap,
             class_teacher_id: secTeacherId || null,
             updated_by: user?.id,
           })
@@ -170,7 +177,7 @@ export function ClassesPage() {
           school_id: profile.school_id,
           class_id: secClassId,
           name: secName.trim().toUpperCase(),
-          capacity: Number(secCapacity),
+          capacity: cap,
           class_teacher_id: secTeacherId || null,
           created_by: user?.id,
         });
@@ -190,12 +197,16 @@ export function ClassesPage() {
 
   const addSubjectMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !subjName || !subjCode) throw new Error("Fill required fields");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(subjName, "Subject Name", 1, 80);
+      if (nameErr) throw new Error(nameErr);
+      const code = subjCode.trim().toUpperCase();
+      if (!code || !CODE_REGEX.test(code)) throw new Error("Subject Code must contain only letters, numbers, hyphens, or underscores.");
       const { error } = await supabase.from("subjects").insert({
         school_id: profile.school_id,
         class_id: subjClassId || null,
         name: subjName.trim(),
-        code: subjCode.trim().toUpperCase(),
+        code,
         created_by: user?.id,
       });
       if (error) throw error;
@@ -212,7 +223,11 @@ export function ClassesPage() {
 
   const addYearMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !yearName) throw new Error("Enter academic year name");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(yearName, "Academic Year Name", 4, 30);
+      if (nameErr) throw new Error(nameErr);
+      if (!isValidIsoDate(yearStart) || !isValidIsoDate(yearEnd)) throw new Error("Select valid start and end dates.");
+      if (yearEnd <= yearStart) throw new Error("End date must be after start date.");
       const { error } = await supabase.from("academic_years").insert({
         school_id: profile.school_id,
         name: yearName.trim(),

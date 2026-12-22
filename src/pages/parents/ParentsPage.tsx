@@ -3,12 +3,14 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Link2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { isValidEmail, isValidPhone, validateRequiredText } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import { invalidateAllStudentData } from "@/lib/queryInvalidation";
 import { PageHeader, LoadingState, EmptyState } from "@/components/common/PagePrimitives";
 import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -63,7 +65,12 @@ export function ParentsPage() {
 
   const createGuardian = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !fullName || !mobile) throw new Error("Name and mobile required");
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const nameErr = validateRequiredText(fullName, "Full Name", 2, 120);
+      if (nameErr) throw new Error(nameErr);
+      if (!mobile.trim()) throw new Error("Mobile number is required.");
+      if (!isValidPhone(mobile)) throw new Error("Enter a valid 10-digit mobile number.");
+      if (email.trim() && !isValidEmail(email)) throw new Error("Enter a valid email address.");
       const { error } = await supabase.from("guardians").insert({
         school_id: profile.school_id,
         full_name: fullName.trim(),
@@ -202,8 +209,8 @@ export function ParentsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1"><Label>Mobile *</Label><Input value={mobile} onChange={(e) => setMobile(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Email</Label><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+            <div className="space-y-1"><Label>Mobile *</Label><PhoneInput required value={mobile} onValueChange={setMobile} /></div>
+            <div className="space-y-1"><Label>Email</Label><Input type="email" placeholder="parent@example.com" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>

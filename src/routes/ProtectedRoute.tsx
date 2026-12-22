@@ -2,7 +2,7 @@ import React from "react";
 import { Navigate, Outlet } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import type { AppRoleName } from "@/types/database";
-import { LoadingState } from "@/components/common/PagePrimitives";
+import { FullScreenLoader } from "@/components/common/FullScreenLoader";
 
 export function ProtectedRoute({
   allowedRoles,
@@ -14,11 +14,7 @@ export function ProtectedRoute({
   const { user, profile, loading, hasRole } = useAuth();
 
   if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <LoadingState message="Verifying session..." />
-      </div>
-    );
+    return <FullScreenLoader message="Verifying your session..." />;
   }
 
   if (!user) {

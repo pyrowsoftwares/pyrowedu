@@ -34,39 +34,98 @@ export function StaffAttendancePage() {
     },
   });
 
-  const { data: existing } = useQuery({
-    queryKey: ["staff-att-existing", date],
+  const {
+    data: existing,
+    isLoading: isLoadingAtt,
+    isFetching: isFetchingAtt,
+  } = useQuery({
+    queryKey: ["staff-att-existing", profile?.school_id, date],
+    enabled: !!profile?.school_id && !!date,
+    staleTime: 0,
     queryFn: async () => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("staff_attendance")
         .select("*")
+        .eq("school_id", profile!.school_id!)
         .eq("attendance_date", date);
+      if (error) throw error;
       return data ?? [];
     },
   });
 
   useEffect(() => {
+    if (!staffList || existing === undefined) return;
     const next: Record<string, { status: StaffAttStatus; checkIn: string; checkOut: string }> = {};
-    for (const s of staffList ?? []) {
+    for (const s of staffList) {
       next[s.id] = { status: "present", checkIn: "08:30", checkOut: "16:00" };
     }
-    for (const e of existing ?? []) {
-      next[e.staff_id] = {
-        status: e.status as StaffAttStatus,
-        checkIn: e.check_in_time?.slice(0, 5) || "08:30",
-        checkOut: e.check_out_time?.slice(0, 5) || "16:00",
-      };
+    for (const e of existing) {
+      if (e.staff_id in next) {
+        next[e.staff_id] = {
+          status: e.status as StaffAttStatus,
+          checkIn: e.check_in_time?.slice(0, 5) || "08:30",
+          checkOut: e.check_out_time?.slice(0, 5) || "16:00",
+        };
+      }
     }
     setRecords(next);
-  }, [staffList, existing]);
+  }, [staffList, existing, date]);
+
+  const saveOneMutation = useMutation({
+    mutationFn: async ({
+      staffId,
+      status,
+      checkIn,
+      checkOut,
+      targetDate,
+    }: {
+      staffId: string;
+      status: StaffAttStatus;
+      checkIn: string;
+      checkOut: string;
+      targetDate: string;
+    }) => {
+      if (!profile?.school_id) throw new Error("Missing school context");
+      const row = {
+        school_id: profile.school_id,
+        staff_id: staffId,
+        attendance_date: targetDate,
+        status,
+        check_in_time: checkIn || null,
+        check_out_time: checkOut || null,
+        created_by: user?.id,
+        updated_by: user?.id,
+      };
+      const { error } = await supabase
+        .from("staff_attendance")
+        .upsert(row, { onConflict: "school_id,staff_id,attendance_date" });
+      if (error) throw error;
+      return { row, targetDate };
+    },
+    onSuccess: ({ row, targetDate }) => {
+      qc.setQueryData(
+        ["staff-att-existing", profile?.school_id, targetDate],
+        (prev: Array<Record<string, unknown>> | undefined) => {
+          const list = (prev ?? []).filter((item) => item.staff_id !== row.staff_id);
+          return [...list, row];
+        }
+      );
+      toast.success(`Marked ${row.status.replace("_", " ")} for ${targetDate}`);
+    },
+    onError: (err, vars) => {
+      toast.error(err instanceof Error ? err.message : "Failed to save attendance");
+      qc.invalidateQueries({ queryKey: ["staff-att-existing", profile?.school_id, vars.targetDate] });
+    },
+  });
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !staffList) return;
+      if (!profile?.school_id || !staffList) return null;
+      const savedDate = date;
       const rows = staffList.map((s) => ({
         school_id: profile.school_id!,
         staff_id: s.id,
-        attendance_date: date,
+        attendance_date: savedDate,
         status: records[s.id]?.status || "present",
         check_in_time: records[s.id]?.checkIn || null,
         check_out_time: records[s.id]?.checkOut || null,
@@ -77,15 +136,21 @@ export function StaffAttendancePage() {
         .from("staff_attendance")
         .upsert(rows, { onConflict: "school_id,staff_id,attendance_date" });
       if (error) throw error;
+      return { savedDate, rows };
     },
-    onSuccess: () => {
-      toast.success("Staff attendance saved");
-      qc.invalidateQueries({ queryKey: ["staff-att-existing"] });
+    onSuccess: (res) => {
+      if (!res) return;
+      toast.success(`Staff attendance saved for ${res.savedDate}`);
+      qc.setQueryData(
+        ["staff-att-existing", profile?.school_id, res.savedDate],
+        res.rows
+      );
+      qc.invalidateQueries({ queryKey: ["staff-att-existing", profile?.school_id, res.savedDate] });
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Save failed"),
   });
 
-  if (isLoading) return <LoadingState />;
+  if (isLoading || isLoadingAtt || isFetchingAtt) return <LoadingState />;
 
   return (
     <div className="space-y-6">
@@ -139,10 +204,17 @@ export function StaffAttendancePage() {
                             size="sm"
                             variant={rec.status === st ? "default" : "outline"}
                             className="capitalize h-7 text-xs"
-                            disabled={!canManage}
-                            onClick={() =>
-                              setRecords((p) => ({ ...p, [s.id]: { ...rec, status: st } }))
-                            }
+                            disabled={!canManage || saveOneMutation.isPending}
+                            onClick={() => {
+                              setRecords((p) => ({ ...p, [s.id]: { ...rec, status: st } }));
+                              saveOneMutation.mutate({
+                                staffId: s.id,
+                                status: st,
+                                checkIn: rec.checkIn,
+                                checkOut: rec.checkOut,
+                                targetDate: date,
+                              });
+                            }}
                           >
                             {st.replace("_", " ")}
                           </Button>

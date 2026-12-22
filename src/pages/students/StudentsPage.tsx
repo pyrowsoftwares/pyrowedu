@@ -7,6 +7,7 @@ import * as XLSX from "xlsx";
 import { toast } from "sonner";
 import { Plus, Search, Download, Upload, Eye, Edit, Archive, Check } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { isNotFutureDate, isValidIsoDate, isValidPhone } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Student } from "@/types/database";
 import { exportToExcel, formatINR, todayIST } from "@/lib/utils";
@@ -21,6 +22,7 @@ import {
 } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -42,22 +44,22 @@ import {
 import { StudentProfileModal } from "./StudentProfileModal";
 
 const studentSchema = z.object({
-  admission_number: z.string().min(1, "Admission number is required"),
-  first_name: z.string().min(1, "First name is required"),
-  last_name: z.string().min(1, "Last name is required"),
-  date_of_birth: z.string().optional(),
+  admission_number: z.string().trim().min(1, "Admission number is required"),
+  first_name: z.string().trim().min(1, "First name is required"),
+  last_name: z.string().trim().min(1, "Last name is required"),
+  date_of_birth: z.string().optional().refine((v) => !v || isNotFutureDate(v), "Date of birth cannot be in the future"),
   gender: z.enum(["Male", "Female", "Other"]).optional(),
-  blood_group: z.string().optional(),
+  blood_group: z.string().trim().optional(),
   class_id: z.string().optional(),
   section_id: z.string().optional(),
-  roll_number: z.string().optional(),
+  roll_number: z.string().trim().optional(),
   academic_year_id: z.string().optional(),
-  admission_date: z.string().min(1),
-  father_name: z.string().optional(),
-  mother_name: z.string().optional(),
-  guardian_contact: z.string().optional(),
-  emergency_contact: z.string().optional(),
-  address: z.string().optional(),
+  admission_date: z.string().refine(isValidIsoDate, "Select a valid admission date"),
+  father_name: z.string().trim().optional(),
+  mother_name: z.string().trim().optional(),
+  guardian_contact: z.string().trim().optional().refine((v) => !v || isValidPhone(v), "Enter a valid 10-digit guardian contact number"),
+  emergency_contact: z.string().trim().optional().refine((v) => !v || isValidPhone(v), "Enter a valid 10-digit emergency contact number"),
+  address: z.string().trim().optional(),
   transport_required: z.boolean().default(false),
   status: z.enum(["active", "inactive", "archived", "graduated", "transferred"]).default("active"),
 });
@@ -274,6 +276,43 @@ export function StudentsPage() {
             },
             { onConflict: "school_id,student_id,academic_year_id" }
           );
+
+          // If student has no fee assignment yet, auto-assign matching class fee structure
+          const { data: existingFee } = await supabase
+            .from("student_fee_assignments")
+            .select("id")
+            .eq("school_id", profile.school_id)
+            .eq("student_id", editing.id)
+            .limit(1)
+            .maybeSingle();
+
+          if (!existingFee) {
+            const { data: classStruct } = await supabase
+              .from("fee_structures")
+              .select("id, name, frequency, total_amount")
+              .eq("school_id", profile.school_id)
+              .eq("class_id", payload.class_id)
+              .eq("academic_year_id", payload.academic_year_id)
+              .limit(1)
+              .maybeSingle();
+
+            if (classStruct) {
+              await supabase.from("student_fee_assignments").insert({
+                school_id: profile.school_id,
+                student_id: editing.id,
+                academic_year_id: payload.academic_year_id,
+                fee_structure_id: classStruct.id,
+                title: classStruct.name,
+                frequency: classStruct.frequency || "annual",
+                base_amount: classStruct.total_amount,
+                discount_amount: 0,
+                late_fee_amount: 0,
+                due_date: todayIST(),
+                status: "pending",
+                created_by: user?.id,
+              });
+            }
+          }
         }
       } else {
         const { data: inserted, error } = await supabase
@@ -326,14 +365,14 @@ export function StudentsPage() {
             });
           }
         }
-        if (inserted && payload.father_name) {
+        if (inserted && payload.father_name && payload.guardian_contact) {
           const { data: gData } = await supabase
             .from("guardians")
             .insert({
               school_id: profile.school_id,
               full_name: payload.father_name,
               relation: "Father",
-              mobile: payload.guardian_contact || null,
+              mobile: payload.guardian_contact,
               created_by: user?.id,
             })
             .select("id")
@@ -659,7 +698,7 @@ export function StudentsPage() {
             ))}
           </div>
 
-          <form onSubmit={form.handleSubmit((v) => saveMutation.mutate(v))} className="space-y-4">
+          <form onSubmit={form.handleSubmit((v) => saveMutation.mutate(v), (errs) => { const first = Object.values(errs)[0]?.message; toast.error(first ? String(first) : "Please check all required student fields."); })} className="space-y-4">
             {step === 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1"><Label>Admission Number *</Label><Input {...form.register("admission_number")} placeholder="ADM-2026-001" /></div>
@@ -686,8 +725,26 @@ export function StudentsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1"><Label>Father&apos;s Name</Label><Input {...form.register("father_name")} /></div>
                 <div className="space-y-1"><Label>Mother&apos;s Name</Label><Input {...form.register("mother_name")} /></div>
-                <div className="space-y-1"><Label>Parent Contact</Label><Input {...form.register("guardian_contact")} placeholder="+91 98765 43210" /></div>
-                <div className="space-y-1"><Label>Emergency Contact</Label><Input {...form.register("emergency_contact")} /></div>
+                <div className="space-y-1">
+                  <Label>Parent Contact</Label>
+                  <PhoneInput
+                    value={vals.guardian_contact || ""}
+                    onValueChange={(val) => form.setValue("guardian_contact", val, { shouldValidate: true })}
+                  />
+                  {form.formState.errors.guardian_contact && (
+                    <p className="text-xs text-destructive">{form.formState.errors.guardian_contact.message}</p>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <Label>Emergency Contact</Label>
+                  <PhoneInput
+                    value={vals.emergency_contact || ""}
+                    onValueChange={(val) => form.setValue("emergency_contact", val, { shouldValidate: true })}
+                  />
+                  {form.formState.errors.emergency_contact && (
+                    <p className="text-xs text-destructive">{form.formState.errors.emergency_contact.message}</p>
+                  )}
+                </div>
                 <div className="space-y-1 sm:col-span-2"><Label>Residential Address</Label><Input {...form.register("address")} /></div>
               </div>
             )}

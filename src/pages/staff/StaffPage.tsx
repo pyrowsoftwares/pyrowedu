@@ -6,12 +6,14 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { Plus, Search, Edit, Download, Check, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { isValidEmail, isValidIsoDate, isValidPhone } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Staff } from "@/types/database";
 import { formatINR, formatDateIST, exportToExcel, todayIST } from "@/lib/utils";
 import { PageHeader, LoadingSkeleton, EmptyState, StatusBadge } from "@/components/common/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -23,16 +25,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const staffSchema = z.object({
-  employee_code: z.string().min(1, "Employee code is required"),
-  full_name: z.string().min(1, "Full name is required"),
-  mobile: z.string().min(6, "Mobile is required"),
-  email: z.string().optional(),
+  employee_code: z.string().trim().min(1, "Employee code is required"),
+  full_name: z.string().trim().min(2, "Full name must be at least 2 characters"),
+  mobile: z.string().trim().min(1, "Mobile number is required").refine(isValidPhone, "Enter a valid 10-digit mobile number"),
+  email: z.string().trim().optional().refine((v) => !v || isValidEmail(v), "Enter a valid email address"),
   department_id: z.string().optional(),
-  designation: z.string().min(1, "Designation is required"),
-  qualification: z.string().optional(),
-  joining_date: z.string().min(1),
-  salary: z.coerce.number().min(0),
-  address: z.string().optional(),
+  designation: z.string().trim().min(1, "Designation is required"),
+  qualification: z.string().trim().optional(),
+  joining_date: z.string().refine(isValidIsoDate, "Select a valid joining date"),
+  salary: z.coerce.number().finite("Enter a valid salary").min(0, "Salary cannot be negative"),
+  address: z.string().trim().optional(),
   employment_status: z.enum(["active", "on_leave", "resigned", "terminated", "archived"]).default("active"),
   is_teacher: z.boolean().default(false),
 });
@@ -132,14 +134,16 @@ export function StaffPage() {
 
   const createLeaveMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.school_id || !leaveStaffId) throw new Error("Select staff");
+      if (!profile?.school_id || !leaveStaffId) throw new Error("Select a staff member.");
+      if (!isValidIsoDate(leaveStart) || !isValidIsoDate(leaveEnd)) throw new Error("Select valid start and end dates.");
+      if (leaveEnd < leaveStart) throw new Error("End date cannot be earlier than start date.");
       const { error } = await supabase.from("staff_leaves").insert({
         school_id: profile.school_id,
         staff_id: leaveStaffId,
         leave_type: leaveType,
         start_date: leaveStart,
         end_date: leaveEnd,
-        reason: leaveReason || null,
+        reason: leaveReason.trim() || null,
         created_by: user?.id,
       });
       if (error) throw error;
@@ -149,7 +153,7 @@ export function StaffPage() {
       setLeaveOpen(false);
       qc.invalidateQueries({ queryKey: ["staff-leaves"] });
     },
-    onError: () => toast.error("Failed to submit leave request."),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to submit leave request."),
   });
 
   const updateLeaveStatus = useMutation({
@@ -435,11 +439,29 @@ export function StaffPage() {
           <DialogHeader>
             <DialogTitle>{editing ? "Edit Staff Member" : "Add Staff"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={form.handleSubmit((v) => saveMutation.mutate(v))} className="space-y-3">
+          <form
+            onSubmit={form.handleSubmit(
+              (v) => saveMutation.mutate(v),
+              (errs) => {
+                const first = Object.values(errs)[0]?.message;
+                toast.error(first ? String(first) : "Please fix the highlighted fields.");
+              }
+            )}
+            className="space-y-3"
+          >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1"><Label>Employee Code *</Label><Input {...form.register("employee_code")} placeholder="EMP-001" /></div>
               <div className="space-y-1"><Label>Full Name *</Label><Input {...form.register("full_name")} /></div>
-              <div className="space-y-1"><Label>Mobile *</Label><Input {...form.register("mobile")} /></div>
+              <div className="space-y-1">
+                <Label>Mobile *</Label>
+                <PhoneInput
+                  value={form.watch("mobile") || ""}
+                  onValueChange={(val) => form.setValue("mobile", val, { shouldValidate: true })}
+                />
+                {form.formState.errors.mobile && (
+                  <p className="text-xs text-destructive">{form.formState.errors.mobile.message}</p>
+                )}
+              </div>
               <div className="space-y-1"><Label>Email</Label><Input type="email" {...form.register("email")} /></div>
               <div className="space-y-1">
                 <Label>Department</Label>
@@ -451,7 +473,7 @@ export function StaffPage() {
               <div className="space-y-1"><Label>Designation *</Label><Input {...form.register("designation")} placeholder="Senior Teacher" /></div>
               <div className="space-y-1"><Label>Qualification</Label><Input {...form.register("qualification")} placeholder="M.Sc, B.Ed" /></div>
               <div className="space-y-1"><Label>Joining Date *</Label><Input type="date" {...form.register("joining_date")} /></div>
-              <div className="space-y-1"><Label>Monthly Salary (INR)</Label><Input type="number" step="0.01" {...form.register("salary")} /></div>
+              <div className="space-y-1"><Label>Monthly Salary (INR)</Label><Input type="number" min="0" step="0.01" {...form.register("salary")} /></div>
               <div className="space-y-1">
                 <Label>Status</Label>
                 <Select value={form.watch("employment_status")} onValueChange={(v) => form.setValue("employment_status", v as StaffForm["employment_status"])}>
