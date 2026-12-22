@@ -28,8 +28,13 @@ describe("validation helpers", () => {
 
   it("validates phone numbers properly", () => {
     expect(isValidPhone("9876543210")).toBe(true);
+    expect(isValidPhone("6123456789")).toBe(true);
+    expect(isValidPhone("7123456789")).toBe(true);
+    expect(isValidPhone("8123456789")).toBe(true);
     expect(isValidPhone("+91 98765 43210")).toBe(true);
     expect(isValidPhone("09876543210")).toBe(true);
+    expect(isValidPhone("5876543210")).toBe(false);
+    expect(isValidPhone("1234567890")).toBe(false);
     expect(isValidPhone("12345")).toBe(false);
     expect(isValidPhone("9876543210123")).toBe(false);
     expect(isValidPhone("abcdefghij")).toBe(false);
@@ -79,6 +84,10 @@ describe("validation helpers", () => {
   it("sanitizes phone and digit inputs", () => {
     expect(sanitizePhoneInput("+91 98765-abc43210")).toBe("+91 98765-43210");
     expect(sanitizeDigitsInput("60a0b00199", 6)).toBe("600001");
+    expect(extractPhone10Digits("+91 9")).toBe("9");
+    expect(extractPhone10Digits("+91 91")).toBe("91");
+    expect(extractPhone10Digits("+91 918")).toBe("918");
+    expect(extractPhone10Digits("+91 ")).toBe("");
     expect(extractPhone10Digits("+91 98765 43210")).toBe("9876543210");
     expect(extractPhone10Digits("09876543210")).toBe("9876543210");
     expect(extractPhone10Digits("9876543210999")).toBe("9876543210");

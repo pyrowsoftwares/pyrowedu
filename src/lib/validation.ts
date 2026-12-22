@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const INDIA_MOBILE_REGEX = /^[6-9]\d{9}$/;
 export const INDIA_PINCODE_REGEX = /^[1-9]\d{5}$/;
 export const CODE_REGEX = /^[A-Za-z0-9_-]+$/;
 export const PREFIX_REGEX = /^[A-Za-z0-9-]+$/;
@@ -11,13 +12,18 @@ export function normalizePhoneDigits(value: string): string {
   return value.replace(/\D/g, "");
 }
 
-/** Extract only the local 10-digit Indian mobile number (strips +91 / 91 / leading 0 and non-digits). */
+/** Extract only the local 10-digit Indian mobile number from a stored or pasted value (strips +91 / 91 / leading 0 and non-digits). */
 export function extractPhone10Digits(value: string): string {
-  let digits = value.replace(/\D/g, "");
-  if (digits.length > 10 && digits.startsWith("91")) {
+  const trimmed = value.trim();
+  let digits = trimmed.replace(/\D/g, "");
+  if (trimmed.startsWith("+91") && digits.length >= 12) {
+    digits = digits.slice(2);
+  } else if (digits.length === 12 && digits.startsWith("91")) {
     digits = digits.slice(2);
   } else if (digits.length === 11 && digits.startsWith("0")) {
     digits = digits.slice(1);
+  } else if (trimmed.startsWith("+91") && digits.length >= 2) {
+    digits = digits.slice(2);
   }
   return digits.slice(0, 10);
 }
@@ -28,13 +34,16 @@ export function formatIndianPhone(value: string): string {
   return digits ? `+91 ${digits}` : "";
 }
 
-/** Validate an Indian mobile/contact number (strictly 10 digits, optional +91/0 prefix). */
+/** Validate an Indian mobile number (strictly 10 digits starting with 6, 7, 8, or 9; optional +91/0 prefix). */
 export function isValidPhone(value: string): boolean {
-  const digits = normalizePhoneDigits(value);
-  if (digits.length === 10) return true;
-  if (digits.length === 11 && digits.startsWith("0")) return true;
-  if (digits.length === 12 && digits.startsWith("91")) return true;
-  return false;
+  const trimmed = value.trim();
+  let digits = normalizePhoneDigits(trimmed);
+  if (digits.length === 12 && digits.startsWith("91")) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  return INDIA_MOBILE_REGEX.test(digits);
 }
 
 /** Validate an email address. */
@@ -137,12 +146,12 @@ export const zRequiredPhone = z
   .string()
   .trim()
   .min(1, "Phone number is required.")
-  .refine(isValidPhone, "Enter a valid 10-digit phone number.");
+  .refine(isValidPhone, "Enter a valid 10-digit mobile number starting with 6, 7, 8, or 9.");
 
 export const zOptionalPhone = z
   .string()
   .trim()
-  .refine((v) => v === "" || isValidPhone(v), "Enter a valid 10-digit phone number.");
+  .refine((v) => v === "" || isValidPhone(v), "Enter a valid 10-digit mobile number starting with 6, 7, 8, or 9.");
 
 export const zOptionalPincode = z
   .string()
