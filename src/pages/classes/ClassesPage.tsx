@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, ArrowUpRight, BookOpen, Layers, Users, Calendar, Edit, CheckCircle2 } from "lucide-react";
+import { Plus, ArrowUpRight, BookOpen, Layers, Users, Calendar, Edit, Trash2, CheckCircle2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { CODE_REGEX, isValidIsoDate, parsePositiveInteger, validateRequiredText } from "@/lib/validation";
 import { useAuth } from "@/contexts/AuthContext";
@@ -17,6 +17,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 
@@ -29,6 +39,8 @@ export function ClassesPage() {
   const [newClassName, setNewClassName] = useState("");
   const [newClassCode, setNewClassCode] = useState("");
   const [newClassOrder, setNewClassOrder] = useState("15");
+  const [deleteClassTarget, setDeleteClassTarget] = useState<{ id: string; name: string; studentCount: number } | null>(null);
+  const [deleteSectionTarget, setDeleteSectionTarget] = useState<{ id: string; name: string; className: string; studentCount: number } | null>(null);
 
   const [secDialog, setSecDialog] = useState(false);
   const [editingSection, setEditingSection] = useState<Section | null>(null);
@@ -289,6 +301,43 @@ export function ClassesPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Promotion failed"),
   });
 
+  const deleteClassMutation = useMutation({
+    mutationFn: async (target: { id: string; name: string; studentCount: number }) => {
+      if (target.studentCount > 0) {
+        throw new Error(`Cannot delete ${target.name} while ${target.studentCount} active student(s) are enrolled. Move or archive them first.`);
+      }
+      const { error } = await supabase.from("classes").delete().eq("id", target.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success(`Class "${deleteClassTarget?.name}" deleted.`);
+      setDeleteClassTarget(null);
+      qc.invalidateQueries({ queryKey: ["classes"] });
+      qc.invalidateQueries({ queryKey: ["sections"] });
+      qc.invalidateQueries({ queryKey: ["subjects"] });
+      qc.invalidateQueries({ queryKey: ["fee-structures"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to delete class."),
+  });
+
+  const deleteSectionMutation = useMutation({
+    mutationFn: async (target: { id: string; name: string; className: string; studentCount: number }) => {
+      if (target.studentCount > 0) {
+        throw new Error(`Cannot delete Section ${target.name} while ${target.studentCount} active student(s) are enrolled. Move or archive them first.`);
+      }
+      const { error } = await supabase.from("sections").delete().eq("id", target.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success(`Section "${deleteSectionTarget?.name}" deleted from ${deleteSectionTarget?.className}.`);
+      setDeleteSectionTarget(null);
+      qc.invalidateQueries({ queryKey: ["sections"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Unable to delete section."),
+  });
+
   const openAddSection = (presetClassId?: string) => {
     setEditingSection(null);
     setSecClassId(presetClassId || "");
@@ -367,7 +416,26 @@ export function ClassesPage() {
                           {classStudentCount} student{classStudentCount === 1 ? "" : "s"} • {clsSections.length} section{clsSections.length === 1 ? "" : "s"}
                         </p>
                       </div>
-                      <Badge variant="outline" className="font-mono">{c.code}</Badge>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge variant="outline" className="font-mono">{c.code}</Badge>
+                        {canManage && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            onClick={() =>
+                              setDeleteClassTarget({
+                                id: c.id,
+                                name: c.name,
+                                studentCount: classStudentCount,
+                              })
+                            }
+                            title={`Delete ${c.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </CardHeader>
                     <CardContent className="p-4 space-y-2.5 flex-1">
                       {clsSections.length === 0 ? (
@@ -390,15 +458,33 @@ export function ClassesPage() {
                                     {secCount}/{sec.capacity}
                                   </Badge>
                                   {canManage && (
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-7 w-7"
-                                      onClick={() => openEditSection(sec)}
-                                      title="Edit Section"
-                                    >
-                                      <Edit className="h-3.5 w-3.5" />
-                                    </Button>
+                                    <>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7"
+                                        onClick={() => openEditSection(sec)}
+                                        title="Edit Section"
+                                      >
+                                        <Edit className="h-3.5 w-3.5" />
+                                      </Button>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                        onClick={() =>
+                                          setDeleteSectionTarget({
+                                            id: sec.id,
+                                            name: sec.name,
+                                            className: c.name,
+                                            studentCount: secCount,
+                                          })
+                                        }
+                                        title={`Delete Section ${sec.name}`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </>
                                   )}
                                 </div>
                               </div>
@@ -720,6 +806,56 @@ export function ClassesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete Class Confirmation */}
+      <AlertDialog open={!!deleteClassTarget} onOpenChange={(o) => !o && setDeleteClassTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteClassTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteClassTarget && deleteClassTarget.studentCount > 0
+                ? `${deleteClassTarget.studentCount} active student(s) are currently enrolled in ${deleteClassTarget.name}. Move or archive them before deleting this class.`
+                : `This will permanently delete ${deleteClassTarget?.name} and all of its sections. You can re-add it later if needed.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteClassMutation.isPending || (deleteClassTarget?.studentCount ?? 0) > 0}
+              onClick={() => deleteClassTarget && deleteClassMutation.mutate(deleteClassTarget)}
+            >
+              {deleteClassMutation.isPending ? "Deleting..." : "Delete Class"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete Section Confirmation */}
+      <AlertDialog open={!!deleteSectionTarget} onOpenChange={(o) => !o && setDeleteSectionTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Delete Section {deleteSectionTarget?.name} ({deleteSectionTarget?.className})?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteSectionTarget && deleteSectionTarget.studentCount > 0
+                ? `${deleteSectionTarget.studentCount} active student(s) are currently assigned to Section ${deleteSectionTarget.name}. Move or archive them before deleting this section.`
+                : `This will permanently remove Section ${deleteSectionTarget?.name} from ${deleteSectionTarget?.className}. You can re-add it anytime.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteSectionMutation.isPending || (deleteSectionTarget?.studentCount ?? 0) > 0}
+              onClick={() => deleteSectionTarget && deleteSectionMutation.mutate(deleteSectionTarget)}
+            >
+              {deleteSectionMutation.isPending ? "Deleting..." : "Delete Section"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
