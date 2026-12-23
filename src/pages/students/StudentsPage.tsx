@@ -44,9 +44,9 @@ import {
 import { StudentProfileModal } from "./StudentProfileModal";
 
 const studentSchema = z.object({
-  admission_number: z.string().trim().min(1, "Admission number is required"),
+  admission_number: z.string().trim().optional(),
   first_name: z.string().trim().min(1, "First name is required"),
-  last_name: z.string().trim().min(1, "Last name is required"),
+  last_name: z.string().trim().optional(),
   date_of_birth: z.string().optional().refine((v) => !v || isNotFutureDate(v), "Date of birth cannot be in the future"),
   gender: z.enum(["Male", "Female", "Other"]).optional(),
   blood_group: z.string().trim().optional(),
@@ -81,7 +81,7 @@ export function StudentsPage() {
   const [classFilter, setClassFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("active");
   const [page, setPage] = useState(1);
-  const pageSize = 12;
+  const pageSize = 10;
 
   const [formOpen, setFormOpen] = useState(false);
   const [step, setStep] = useState(0);
@@ -90,6 +90,8 @@ export function StudentsPage() {
   const [archiveTarget, setArchiveTarget] = useState<Student | null>(null);
   const [vanRouteId, setVanRouteId] = useState("");
   const [vanFreq, setVanFreq] = useState<"monthly" | "quarterly" | "annual">("monthly");
+  const [selectedFeeStructureId, setSelectedFeeStructureId] = useState<string>("auto");
+  const [selectedDiscountId, setSelectedDiscountId] = useState<string>("none");
 
   const canManage = hasRole(["school_admin", "principal", "receptionist"]);
 
@@ -129,6 +131,45 @@ export function StudentsPage() {
     },
   });
 
+  const { data: feeStructures } = useQuery({
+    queryKey: ["fee-structures-student-form"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("fee_structures")
+        .select("id, name, class_id, academic_year_id, frequency, total_amount, is_active, fee_structure_items(amount, fee_categories(name))")
+        .eq("is_active", true)
+        .order("total_amount", { ascending: false });
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        name: string;
+        class_id: string;
+        academic_year_id: string;
+        frequency: "monthly" | "quarterly" | "annual" | "one_time";
+        total_amount: number;
+        is_active: boolean;
+        fee_structure_items?: Array<{ amount: number; fee_categories?: { name: string } | null }>;
+      }>;
+    },
+  });
+
+  const { data: feeDiscounts } = useQuery({
+    queryKey: ["fee-discounts-student-form"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("fee_discounts")
+        .select("id, name, discount_type, value, is_active")
+        .eq("is_active", true)
+        .order("value", { ascending: true });
+      return (data ?? []) as Array<{
+        id: string;
+        name: string;
+        discount_type: "fixed" | "percentage";
+        value: number;
+        is_active: boolean;
+      }>;
+    },
+  });
+
   const { data: studentsRes, isLoading } = useQuery({
     queryKey: ["students", search, classFilter, statusFilter, page],
     queryFn: async () => {
@@ -162,6 +203,8 @@ export function StudentsPage() {
     setStep(0);
     setVanRouteId("");
     setVanFreq("monthly");
+    setSelectedFeeStructureId("auto");
+    setSelectedDiscountId("none");
     const currentYear = academicYears?.find((y) => y.is_current) ?? academicYears?.[0];
     form.reset({
       admission_number: "",
@@ -191,6 +234,8 @@ export function StudentsPage() {
     setStep(0);
     setVanRouteId("");
     setVanFreq("monthly");
+    setSelectedFeeStructureId("none");
+    setSelectedDiscountId("none");
     if (s.transport_required) {
       const { data: ta } = await supabase
         .from("transport_assignments")
@@ -236,15 +281,15 @@ export function StudentsPage() {
         null;
       const payload = {
         school_id: profile.school_id,
-        admission_number: vals.admission_number.trim(),
+        admission_number: editing ? editing.admission_number : "",
         first_name: vals.first_name.trim(),
-        last_name: vals.last_name.trim(),
+        last_name: vals.last_name?.trim() === "." ? "" : vals.last_name?.trim() || "",
         date_of_birth: vals.date_of_birth || null,
         gender: vals.gender || null,
         blood_group: vals.blood_group || null,
         class_id: vals.class_id || null,
         section_id: vals.section_id || null,
-        roll_number: vals.roll_number || null,
+        roll_number: editing ? editing.roll_number || null : null,
         academic_year_id: defaultYearId,
         admission_date: vals.admission_date,
         father_name: vals.father_name || null,
@@ -338,31 +383,89 @@ export function StudentsPage() {
             { onConflict: "school_id,student_id,academic_year_id" }
           );
 
-          // Auto-assign Class Fee Structure to Student Fees
-          const { data: classStruct } = await supabase
-            .from("fee_structures")
-            .select("id, name, frequency, total_amount")
+          // Assign chosen Fee Structure (with optional Discount & 4 Term slots) to Student Fees
+          const { data: existingFee } = await supabase
+            .from("student_fee_assignments")
+            .select("id")
             .eq("school_id", profile.school_id)
-            .eq("class_id", payload.class_id)
-            .eq("academic_year_id", payload.academic_year_id)
+            .eq("student_id", inserted.id)
             .limit(1)
             .maybeSingle();
 
-          if (classStruct) {
-            await supabase.from("student_fee_assignments").insert({
-              school_id: profile.school_id,
-              student_id: inserted.id,
-              academic_year_id: payload.academic_year_id,
-              fee_structure_id: classStruct.id,
-              title: classStruct.name,
-              frequency: classStruct.frequency || "annual",
-              base_amount: classStruct.total_amount,
-              discount_amount: 0,
-              late_fee_amount: 0,
-              due_date: todayIST(),
-              status: "pending",
-              created_by: user?.id,
-            });
+          if (!existingFee && selectedFeeStructureId !== "none") {
+            const matching = (feeStructures ?? []).filter(
+              (fs) => fs.class_id === payload.class_id && fs.academic_year_id === payload.academic_year_id
+            );
+            const chosenStruct =
+              selectedFeeStructureId === "auto"
+                ? matching[0]
+                : (feeStructures ?? []).find((fs) => fs.id === selectedFeeStructureId) ?? matching[0];
+
+            if (chosenStruct) {
+              const baseAmt = Number(chosenStruct.total_amount || 0);
+              const chosenDisc =
+                selectedDiscountId !== "none"
+                  ? (feeDiscounts ?? []).find((d) => d.id === selectedDiscountId)
+                  : undefined;
+              const discAmt = chosenDisc
+                ? chosenDisc.discount_type === "percentage"
+                  ? Math.round((baseAmt * Number(chosenDisc.value || 0)) / 100)
+                  : Math.min(baseAmt, Number(chosenDisc.value || 0))
+                : 0;
+              const isFullWaiver = chosenDisc?.discount_type === "percentage" && Number(chosenDisc.value) >= 100;
+              const netAmt = Math.max(0, baseAmt - discAmt);
+              const feeTag = isFullWaiver
+                ? "scholarship"
+                : chosenDisc?.name.toLowerCase().includes("scholar")
+                ? "scholarship"
+                : discAmt > 0
+                ? "concession"
+                : null;
+
+              const { data: createdAssign } = await supabase
+                .from("student_fee_assignments")
+                .insert({
+                  school_id: profile.school_id,
+                  student_id: inserted.id,
+                  academic_year_id: payload.academic_year_id,
+                  fee_structure_id: chosenStruct.id,
+                  title: chosenStruct.name,
+                  frequency: chosenStruct.frequency || "annual",
+                  base_amount: baseAmt,
+                  discount_amount: discAmt,
+                  late_fee_amount: 0,
+                  paid_amount: 0,
+                  due_date: "2027-03-31",
+                  status: netAmt === 0 ? "paid" : "pending",
+                  fee_tag: feeTag,
+                  ledger_notes: chosenDisc ? chosenDisc.name : null,
+                  created_by: user?.id,
+                })
+                .select("id")
+                .single();
+
+              if (createdAssign) {
+                const slots = [
+                  { num: 1, title: "INITIAL", due: "2026-06-15" },
+                  { num: 2, title: "TERM-I", due: "2026-08-31" },
+                  { num: 3, title: "TERM-II", due: "2026-11-30" },
+                  { num: 4, title: "TERM-III", due: "2027-02-28" },
+                ];
+                await supabase.from("fee_installments").insert(
+                  slots.map((slot) => ({
+                    school_id: profile.school_id!,
+                    student_fee_assignment_id: createdAssign.id,
+                    installment_number: slot.num,
+                    title: slot.title,
+                    due_date: slot.due,
+                    amount: 0,
+                    paid_amount: 0,
+                    paid_date: null,
+                    status: "pending",
+                  }))
+                );
+              }
+            }
           }
         }
         if (inserted && payload.father_name && payload.guardian_contact) {
@@ -492,7 +595,7 @@ export function StudentsPage() {
         school_id: profile.school_id!,
         admission_number: String(r.admission_number || r["Admission Number"] || "").trim(),
         first_name: String(r.first_name || r["First Name"] || "").trim(),
-        last_name: String(r.last_name || r["Last Name"] || "").trim(),
+        last_name: String(r.last_name || r["Last Name"] || "").trim() === "." ? "" : String(r.last_name || r["Last Name"] || "").trim(),
         gender: (r.gender || r["Gender"] || "Male") as "Male" | "Female" | "Other",
         father_name: r.father_name ? String(r.father_name) : null,
         guardian_contact: r.guardian_contact ? String(r.guardian_contact) : null,
@@ -500,7 +603,7 @@ export function StudentsPage() {
         admission_date: todayIST(),
         status: "active",
         created_by: user?.id,
-      })).filter((r) => r.admission_number && r.first_name);
+      })).filter((r) => r.first_name);
 
       const { error } = await supabase.from("students").insert(payload);
       if (error) throw error;
@@ -627,9 +730,9 @@ export function StudentsPage() {
                       <TableCell>
                         <div className="flex items-center gap-3">
                           <Avatar className="h-8 w-8">
-                            <AvatarFallback>{`${s.first_name[0] || ""}${s.last_name[0] || ""}`.toUpperCase()}</AvatarFallback>
+                            <AvatarFallback>{`${s.first_name[0] || ""}${(s.last_name && s.last_name !== "." ? s.last_name[0] : s.first_name[1]) || ""}`.toUpperCase()}</AvatarFallback>
                           </Avatar>
-                          <span className="font-medium text-foreground">{s.first_name} {s.last_name}</span>
+                          <span className="font-medium text-foreground">{[s.first_name, s.last_name && s.last_name !== "." ? s.last_name : ""].filter(Boolean).join(" ")}</span>
                         </div>
                       </TableCell>
                       <TableCell className="font-mono text-xs">{s.admission_number}</TableCell>
@@ -681,7 +784,28 @@ export function StudentsPage() {
               <button
                 key={label}
                 type="button"
-                onClick={() => setStep(idx)}
+                onClick={async () => {
+                  if (idx <= step) {
+                    setStep(idx);
+                    return;
+                  }
+                  const fieldsByStep: Record<number, Array<keyof StudentForm>> = {
+                    0: ["first_name", "admission_date", "date_of_birth"],
+                    1: ["guardian_contact", "emergency_contact"],
+                  };
+                  const fields = fieldsByStep[step];
+                  if (fields) {
+                    const ok = await form.trigger(fields);
+                    if (!ok) {
+                      const firstErr = fields
+                        .map((f) => form.formState.errors[f]?.message)
+                        .find(Boolean);
+                      toast.error(firstErr ? String(firstErr) : "Please complete all required fields before proceeding.");
+                      return;
+                    }
+                  }
+                  setStep(idx);
+                }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                   idx === step
                     ? "bg-primary text-primary-foreground"
@@ -701,11 +825,38 @@ export function StudentsPage() {
           <form onSubmit={form.handleSubmit((v) => saveMutation.mutate(v), (errs) => { const first = Object.values(errs)[0]?.message; toast.error(first ? String(first) : "Please check all required student fields."); })} className="space-y-4">
             {step === 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1"><Label>Admission Number *</Label><Input {...form.register("admission_number")} placeholder="ADM-2026-001" /></div>
-                <div className="space-y-1"><Label>Admission Date *</Label><Input type="date" {...form.register("admission_date")} /></div>
-                <div className="space-y-1"><Label>First Name *</Label><Input {...form.register("first_name")} placeholder="Arun" /></div>
-                <div className="space-y-1"><Label>Last Name *</Label><Input {...form.register("last_name")} placeholder="Kumar" /></div>
-                <div className="space-y-1"><Label>Date of Birth</Label><Input type="date" {...form.register("date_of_birth")} /></div>
+                <div className="space-y-1">
+                  <Label>Admission Number</Label>
+                  <Input
+                    value={editing ? editing.admission_number : ""}
+                    placeholder="Auto-generated on save (e.g. SRA132)"
+                    readOnly
+                    disabled
+                    className="bg-muted/70 font-mono text-muted-foreground cursor-not-allowed"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Admission Date *</Label>
+                  <Input type="date" {...form.register("admission_date")} />
+                  {form.formState.errors.admission_date && (
+                    <p className="text-xs text-destructive">{form.formState.errors.admission_date.message}</p>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <Label>First Name *</Label>
+                  <Input {...form.register("first_name")} placeholder="Arun" />
+                  {form.formState.errors.first_name && (
+                    <p className="text-xs text-destructive">{form.formState.errors.first_name.message}</p>
+                  )}
+                </div>
+                <div className="space-y-1"><Label>Last Name</Label><Input {...form.register("last_name")} placeholder="Kumar (optional)" /></div>
+                <div className="space-y-1">
+                  <Label>Date of Birth</Label>
+                  <Input type="date" {...form.register("date_of_birth")} />
+                  {form.formState.errors.date_of_birth && (
+                    <p className="text-xs text-destructive">{form.formState.errors.date_of_birth.message}</p>
+                  )}
+                </div>
                 <div className="space-y-1">
                   <Label>Gender</Label>
                   <Select value={vals.gender || "Male"} onValueChange={(v) => form.setValue("gender", v as "Male" | "Female" | "Other")}>
@@ -760,7 +911,15 @@ export function StudentsPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Class</Label>
-                  <Select value={vals.class_id || ""} onValueChange={(v) => { form.setValue("class_id", v); form.setValue("section_id", ""); }}>
+                  <Select
+                    value={vals.class_id || ""}
+                    onValueChange={(v) => {
+                      form.setValue("class_id", v);
+                      form.setValue("section_id", "");
+                      const firstMatch = (feeStructures ?? []).find((fs) => fs.class_id === v);
+                      setSelectedFeeStructureId(firstMatch ? firstMatch.id : "auto");
+                    }}
+                  >
                     <SelectTrigger><SelectValue placeholder="Select class" /></SelectTrigger>
                     <SelectContent>{(classes ?? []).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
                   </Select>
@@ -782,7 +941,16 @@ export function StudentsPage() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1"><Label>Roll Number</Label><Input {...form.register("roll_number")} /></div>
+                <div className="space-y-1">
+                  <Label>Roll Number</Label>
+                  <Input
+                    value={editing ? editing.roll_number || editing.admission_number : ""}
+                    placeholder="Auto-generated on save (e.g. SRA132)"
+                    readOnly
+                    disabled
+                    className="bg-muted/70 font-mono text-muted-foreground cursor-not-allowed"
+                  />
+                </div>
                 <div className="space-y-1">
                   <Label>Status</Label>
                   <Select value={vals.status} onValueChange={(v) => form.setValue("status", v as StudentForm["status"])}>
@@ -796,6 +964,93 @@ export function StudentsPage() {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {!editing && (
+                  <div className="sm:col-span-2 rounded-xl border border-primary/20 bg-primary/[0.03] p-3.5 space-y-3 mt-1">
+                    <div className="text-xs font-semibold text-foreground uppercase tracking-wide">
+                      School Fee Structure to Follow
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-xs">Fee Structure</Label>
+                        <Select
+                          value={selectedFeeStructureId}
+                          onValueChange={setSelectedFeeStructureId}
+                          disabled={!selectedClassId}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder={selectedClassId ? "Select fee structure" : "Select class first"} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">No Fee Assignment (Skip)</SelectItem>
+                            {(feeStructures ?? [])
+                              .filter((fs) => !selectedClassId || fs.class_id === selectedClassId)
+                              .map((fs) => (
+                                <SelectItem key={fs.id} value={fs.id}>
+                                  {fs.name} ({formatINR(fs.total_amount)})
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">Discount / Concession (Optional)</Label>
+                        <Select
+                          value={selectedDiscountId}
+                          onValueChange={setSelectedDiscountId}
+                          disabled={selectedFeeStructureId === "none"}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="No discount" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">No Discount (Standard Fee)</SelectItem>
+                            {(feeDiscounts ?? []).map((d) => (
+                              <SelectItem key={d.id} value={d.id}>
+                                {d.name} ({d.discount_type === "percentage" ? `${d.value}%` : formatINR(d.value)})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                    {(() => {
+                      if (selectedFeeStructureId === "none" || !selectedClassId) return null;
+                      const matching = (feeStructures ?? []).filter((fs) => fs.class_id === selectedClassId);
+                      const chosen =
+                        selectedFeeStructureId === "auto"
+                          ? matching[0]
+                          : (feeStructures ?? []).find((fs) => fs.id === selectedFeeStructureId) ?? matching[0];
+                      if (!chosen) return null;
+                      const base = Number(chosen.total_amount || 0);
+                      const disc =
+                        selectedDiscountId !== "none"
+                          ? (feeDiscounts ?? []).find((d) => d.id === selectedDiscountId)
+                          : undefined;
+                      const discAmt = disc
+                        ? disc.discount_type === "percentage"
+                          ? Math.round((base * Number(disc.value || 0)) / 100)
+                          : Math.min(base, Number(disc.value || 0))
+                        : 0;
+                      const net = Math.max(0, base - discAmt);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/80 border border-border px-3 py-2 text-xs">
+                          <span className="text-muted-foreground">
+                            Standard: <strong className="text-foreground">{formatINR(base)}</strong>
+                          </span>
+                          {discAmt > 0 && (
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              Discount: <strong>-{formatINR(discAmt)}</strong>
+                            </span>
+                          )}
+                          <span className="font-semibold text-primary">
+                            Net Annual Fee: {formatINR(net)}
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
             )}
 
@@ -858,10 +1113,38 @@ export function StudentsPage() {
             {step === 4 && (
               <Card>
                 <CardContent className="p-4 grid grid-cols-2 gap-3 text-sm">
-                  <div><p className="text-xs text-muted-foreground">Admission #</p><p className="font-mono font-semibold">{vals.admission_number || "-"}</p></div>
-                  <div><p className="text-xs text-muted-foreground">Full Name</p><p className="font-semibold">{vals.first_name} {vals.last_name}</p></div>
+                  <div><p className="text-xs text-muted-foreground">Admission #</p><p className="font-mono font-semibold">{editing ? editing.admission_number : "Auto-generated on save"}</p></div>
+                  <div><p className="text-xs text-muted-foreground">Full Name</p><p className="font-semibold">{[vals.first_name, vals.last_name].filter(Boolean).join(" ") || "-"}</p></div>
                   <div><p className="text-xs text-muted-foreground">Parent Contact</p><p>{vals.guardian_contact || "-"}</p></div>
                   <div><p className="text-xs text-muted-foreground">Transport</p><p>{vals.transport_required ? "Required" : "Not Required"}</p></div>
+                  {!editing && (
+                    <div className="col-span-2 border-t border-border pt-2">
+                      <p className="text-xs text-muted-foreground">School Fee Plan</p>
+                      <p className="font-medium">
+                        {selectedFeeStructureId === "none"
+                          ? "Skipped (Assign later in School Fees)"
+                          : (() => {
+                              const matching = (feeStructures ?? []).filter((fs) => fs.class_id === selectedClassId);
+                              const chosen =
+                                selectedFeeStructureId === "auto"
+                                  ? matching[0]
+                                  : (feeStructures ?? []).find((fs) => fs.id === selectedFeeStructureId) ?? matching[0];
+                              if (!chosen) return "Auto-matched when class is selected";
+                              const disc =
+                                selectedDiscountId !== "none"
+                                  ? (feeDiscounts ?? []).find((d) => d.id === selectedDiscountId)
+                                  : undefined;
+                              const discAmt = disc
+                                ? disc.discount_type === "percentage"
+                                  ? Math.round((Number(chosen.total_amount) * Number(disc.value)) / 100)
+                                  : Math.min(Number(chosen.total_amount), Number(disc.value))
+                                : 0;
+                              const net = Math.max(0, Number(chosen.total_amount) - discAmt);
+                              return `${chosen.name} — Net ${formatINR(net)}${disc ? ` (${disc.name})` : ""}`;
+                            })()}
+                      </p>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )}
@@ -874,7 +1157,27 @@ export function StudentsPage() {
                 </Button>
               )}
               {step < STEPS.length - 1 ? (
-                <Button type="button" onClick={() => setStep((s) => s + 1)}>
+                <Button
+                  type="button"
+                  onClick={async () => {
+                    const fieldsByStep: Record<number, Array<keyof StudentForm>> = {
+                      0: ["first_name", "admission_date", "date_of_birth"],
+                      1: ["guardian_contact", "emergency_contact"],
+                    };
+                    const fields = fieldsByStep[step];
+                    if (fields) {
+                      const ok = await form.trigger(fields);
+                      if (!ok) {
+                        const firstErr = fields
+                          .map((f) => form.formState.errors[f]?.message)
+                          .find(Boolean);
+                        toast.error(firstErr ? String(firstErr) : "Please complete all required fields before proceeding.");
+                        return;
+                      }
+                    }
+                    setStep((s) => s + 1);
+                  }}
+                >
                   Next
                 </Button>
               ) : (

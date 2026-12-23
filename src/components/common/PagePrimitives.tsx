@@ -14,13 +14,13 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-2">
       <div>
-        <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-foreground">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground leading-tight">
           {title}
         </h1>
         {description && (
-          <p className="text-sm text-muted-foreground mt-1">{description}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
         )}
       </div>
       {actions && (
@@ -54,19 +54,19 @@ export function StatCard({
           : undefined
       }
     >
-      <CardContent className="p-5 flex items-start justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+      <CardContent className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground truncate">
             {title}
           </p>
-          <p className="text-xl sm:text-2xl font-bold text-foreground tabular-nums">
+          <p className="text-lg sm:text-xl font-bold text-foreground tabular-nums leading-tight">
             {value}
           </p>
           {subtitle && (
-            <p className="text-xs text-muted-foreground">{subtitle}</p>
+            <p className="text-[11px] text-muted-foreground">{subtitle}</p>
           )}
         </div>
-        <div className={`p-2.5 rounded-xl shrink-0 ${trendColor}`}>{icon}</div>
+        <div className={`p-2 rounded-lg shrink-0 ${trendColor}`}>{icon}</div>
       </CardContent>
     </Card>
   );
@@ -125,7 +125,7 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center py-14 px-4 text-center border border-dashed border-border rounded-2xl bg-card">
+    <div className="flex flex-col items-center justify-center py-8 px-4 text-center border border-dashed border-border rounded-2xl bg-card">
       <div className="h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center mb-3 text-primary">
         <Inbox className="h-5 w-5" />
       </div>
@@ -151,7 +151,7 @@ export function PaginationBar({
   if (total === 0) return null;
 
   return (
-    <div className="flex items-center justify-between px-4 py-3 text-xs text-muted-foreground border-t border-border">
+    <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground border-t border-border">
       <span>
         Showing {Math.min((page - 1) * pageSize + 1, total)}–
         {Math.min(page * pageSize, total)} of {total}

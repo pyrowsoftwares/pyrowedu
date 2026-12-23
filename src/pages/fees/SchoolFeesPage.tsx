@@ -15,7 +15,7 @@ import { formatINR, formatDateIST, todayIST, downloadCSV } from "@/lib/utils";
 import { invalidateAllFinanceData } from "@/lib/queryInvalidation";
 import { downloadReceiptPDF } from "@/services/pdf";
 import { PageHeader, LoadingSkeleton, StatCard, StatusBadge, EmptyState } from "@/components/common/PagePrimitives";
-import { FinanceNav } from "@/components/common/FinanceNav";
+import { FeeTermLedger } from "@/pages/fees/FeeTermLedger";
 import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -546,8 +546,7 @@ export function SchoolFeesPage() {
   }, [searchParams, setSearchParams]);
 
   return (
-    <div className="space-y-6">
-      <FinanceNav />
+    <div className="space-y-2.5">
       <PageHeader
         title="School Fees"
         description="Manage class-wise fee structures, student fee assignments, discounts, and fee collections."
@@ -581,22 +580,30 @@ export function SchoolFeesPage() {
         }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard title="Total Fees" value={formatINR(totalFees)} icon={<IndianRupee className="h-5 w-5" />} />
-        <StatCard title="Collected Amount" value={formatINR(totalCollected)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
-        <StatCard title="Pending Amount" value={formatINR(totalPending)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
-        <StatCard title="Overdue Amount" value={formatINR(overdueAmount)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-red-600 dark:text-red-400 bg-red-500/10" />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <StatCard title="Total Fees" value={formatINR(totalFees)} icon={<IndianRupee className="h-4 w-4" />} />
+        <StatCard title="Collected Amount" value={formatINR(totalCollected)} icon={<IndianRupee className="h-4 w-4" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
+        <StatCard title="Pending Amount" value={formatINR(totalPending)} icon={<IndianRupee className="h-4 w-4" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
+        <StatCard title="Overdue Amount" value={formatINR(overdueAmount)} icon={<IndianRupee className="h-4 w-4" />} trendColor="text-red-600 dark:text-red-400 bg-red-500/10" />
       </div>
 
-      <Tabs defaultValue="assignments">
+      <Tabs defaultValue="ledger" className="space-y-2.5">
         <TabsList>
+          <TabsTrigger value="ledger">Fee Ledger (Class-wise)</TabsTrigger>
           <TabsTrigger value="assignments">Student Fees</TabsTrigger>
           <TabsTrigger value="structures">Class Fee Structures</TabsTrigger>
           <TabsTrigger value="categories">Fee Categories</TabsTrigger>
           <TabsTrigger value="discounts">Discounts & Concessions</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="assignments" className="space-y-4">
+        <TabsContent value="ledger" className="space-y-2.5 mt-2">
+          <FeeTermLedger
+            canManage={canManage}
+            onAddStudentFee={() => setAssignOpen(true)}
+          />
+        </TabsContent>
+
+        <TabsContent value="assignments" className="space-y-2.5 mt-2">
           <Card>
             <CardContent className="p-4 flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">

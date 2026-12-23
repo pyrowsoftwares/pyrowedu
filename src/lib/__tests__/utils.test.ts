@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { formatINR, formatDateIST, todayIST } from "../utils";
 
-describe("EduManage Pro formatting utilities", () => {
+describe("SRIRAM ACADEMY formatting utilities", () => {
   it("formats monetary values in INR", () => {
     expect(formatINR(15000)).toBe("₹15,000.00");
     expect(formatINR("22500.5")).toBe("₹22,500.50");

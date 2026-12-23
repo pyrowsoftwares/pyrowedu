@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Bus } from "lucide-react";
+import { Plus, Bus, Search } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import {
   isValidPhone,
@@ -15,7 +15,7 @@ import type { Driver, Vehicle, TransportRoute, TransportAssignment } from "@/typ
 import { formatINR, formatDateIST, todayIST } from "@/lib/utils";
 import { invalidateAllStudentData } from "@/lib/queryInvalidation";
 import { ensureCurrentMonthVanFee } from "@/lib/vanFeeHelper";
-import { PageHeader, LoadingState } from "@/components/common/PagePrimitives";
+import { PageHeader, LoadingState, PaginationBar } from "@/components/common/PagePrimitives";
 import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,6 +56,22 @@ export function TransportPage() {
   const [aStudentId, setAStudentId] = useState("");
   const [aRouteId, setARouteId] = useState("");
   const [aFreq, setAFreq] = useState<"monthly" | "quarterly" | "annual">("monthly");
+
+  // Search & Filter states
+  const [assignSearch, setAssignSearch] = useState("");
+  const [assignRouteFilter, setAssignRouteFilter] = useState("all");
+  const [assignClassFilter, setAssignClassFilter] = useState("all");
+  const [assignStatusFilter, setAssignStatusFilter] = useState("all");
+  const [routeSearch, setRouteSearch] = useState("");
+  const [vehSearch, setVehSearch] = useState("");
+  const [vehStatusFilter, setVehStatusFilter] = useState("all");
+  const [driverSearch, setDriverSearch] = useState("");
+  const [driverStatusFilter, setDriverStatusFilter] = useState("all");
+  const pageSize = 10;
+  const [assignPage, setAssignPage] = useState(1);
+  const [routePage, setRoutePage] = useState(1);
+  const [vehPage, setVehPage] = useState(1);
+  const [driverPage, setDriverPage] = useState(1);
 
   const { data: drivers } = useQuery({
     queryKey: ["drivers"],
@@ -238,10 +254,95 @@ export function TransportPage() {
     onError: (e) => toast.error(e instanceof Error ? e.message : "Assignment failed"),
   });
 
+  const assignmentClasses = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of assignments ?? []) {
+      const cls = a.sibling_classes_label || a.students?.classes?.name;
+      if (cls) set.add(cls);
+    }
+    return [...set].sort();
+  }, [assignments]);
+
+  const filteredAssignments = useMemo(() => {
+    const q = assignSearch.trim().toLowerCase();
+    return (assignments ?? []).filter((a) => {
+      if (assignRouteFilter !== "all" && a.route_id !== assignRouteFilter) return false;
+      const cls = a.sibling_classes_label || a.students?.classes?.name || "";
+      if (assignClassFilter !== "all" && cls !== assignClassFilter) return false;
+      if (assignStatusFilter !== "all" && a.status !== assignStatusFilter) return false;
+      if (q) {
+        const name = `${a.sibling_group_label || ""} ${a.students?.first_name || ""} ${a.students?.last_name || ""}`.toLowerCase();
+        const adm = (a.students?.admission_number || "").toLowerCase();
+        const rt = (a.transport_routes?.route_name || "").toLowerCase();
+        const veh = (a.vehicles?.vehicle_number || "").toLowerCase();
+        if (!name.includes(q) && !adm.includes(q) && !rt.includes(q) && !veh.includes(q) && !cls.toLowerCase().includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [assignments, assignSearch, assignRouteFilter, assignClassFilter, assignStatusFilter]);
+
+  const filteredRoutes = useMemo(() => {
+    const q = routeSearch.trim().toLowerCase();
+    if (!q) return routes ?? [];
+    return (routes ?? []).filter(
+      (r) =>
+        r.route_name.toLowerCase().includes(q) ||
+        r.starting_point.toLowerCase().includes(q) ||
+        r.ending_point.toLowerCase().includes(q) ||
+        (r.vehicles?.vehicle_number || "").toLowerCase().includes(q)
+    );
+  }, [routes, routeSearch]);
+
+  const filteredVehicles = useMemo(() => {
+    const q = vehSearch.trim().toLowerCase();
+    return (vehicles ?? []).filter((v) => {
+      if (vehStatusFilter !== "all" && v.status !== vehStatusFilter) return false;
+      if (q) {
+        if (
+          !v.vehicle_number.toLowerCase().includes(q) &&
+          !v.vehicle_type.toLowerCase().includes(q) &&
+          !(v.drivers?.full_name || "").toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [vehicles, vehSearch, vehStatusFilter]);
+
+  const filteredDrivers = useMemo(() => {
+    const q = driverSearch.trim().toLowerCase();
+    return (drivers ?? []).filter((d) => {
+      if (driverStatusFilter !== "all" && d.status !== driverStatusFilter) return false;
+      if (q) {
+        if (
+          !d.full_name.toLowerCase().includes(q) &&
+          !d.mobile.toLowerCase().includes(q) &&
+          !d.license_number.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [drivers, driverSearch, driverStatusFilter]);
+
+  useEffect(() => { setAssignPage(1); }, [assignSearch, assignRouteFilter, assignClassFilter, assignStatusFilter]);
+  useEffect(() => { setRoutePage(1); }, [routeSearch]);
+  useEffect(() => { setVehPage(1); }, [vehSearch, vehStatusFilter]);
+  useEffect(() => { setDriverPage(1); }, [driverSearch, driverStatusFilter]);
+
+  const pagedAssignments = useMemo(() => filteredAssignments.slice((assignPage - 1) * pageSize, assignPage * pageSize), [filteredAssignments, assignPage]);
+  const pagedRoutes = useMemo(() => filteredRoutes.slice((routePage - 1) * pageSize, routePage * pageSize), [filteredRoutes, routePage]);
+  const pagedVehicles = useMemo(() => filteredVehicles.slice((vehPage - 1) * pageSize, vehPage * pageSize), [filteredVehicles, vehPage]);
+  const pagedDrivers = useMemo(() => filteredDrivers.slice((driverPage - 1) * pageSize, driverPage * pageSize), [filteredDrivers, driverPage]);
+
   if (isLoading) return <LoadingState />;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-2.5">
       <PageHeader
         title="Van & Transport Management"
         description="Manage school vehicles, drivers, routes, seating capacity, and student transport assignments."
@@ -257,87 +358,206 @@ export function TransportPage() {
         }
       />
 
-      <Tabs defaultValue="assignments">
+      <Tabs defaultValue="assignments" className="space-y-2.5">
         <TabsList>
-          <TabsTrigger value="assignments">Student Assignments</TabsTrigger>
-          <TabsTrigger value="routes">Routes</TabsTrigger>
-          <TabsTrigger value="vehicles">Vehicles</TabsTrigger>
-          <TabsTrigger value="drivers">Drivers</TabsTrigger>
+          <TabsTrigger value="assignments">Student Assignments ({filteredAssignments.length})</TabsTrigger>
+          <TabsTrigger value="routes">Routes ({filteredRoutes.length})</TabsTrigger>
+          <TabsTrigger value="vehicles">Vehicles ({filteredVehicles.length})</TabsTrigger>
+          <TabsTrigger value="drivers">Drivers ({filteredDrivers.length})</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="assignments">
+        <TabsContent value="assignments" className="space-y-2.5 mt-2">
+          <Card>
+            <CardContent className="p-2.5 flex flex-wrap gap-2.5 items-center">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+                <Input
+                  placeholder="Search student, admission #, route, or vehicle..."
+                  className="pl-9 h-9"
+                  value={assignSearch}
+                  onChange={(e) => setAssignSearch(e.target.value)}
+                />
+              </div>
+              <Select value={assignRouteFilter} onValueChange={setAssignRouteFilter}>
+                <SelectTrigger className="w-40 h-9"><SelectValue placeholder="All Routes" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Routes</SelectItem>
+                  {(routes ?? []).map((r) => (
+                    <SelectItem key={r.id} value={r.id}>{r.route_name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={assignClassFilter} onValueChange={setAssignClassFilter}>
+                <SelectTrigger className="w-36 h-9"><SelectValue placeholder="All Classes" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Classes</SelectItem>
+                  {assignmentClasses.map((cls) => (
+                    <SelectItem key={cls} value={cls}>{cls}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={assignStatusFilter} onValueChange={setAssignStatusFilter}>
+                <SelectTrigger className="w-32 h-9"><SelectValue placeholder="Status" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </CardContent>
+          </Card>
           <Card><CardContent className="p-0">
             <Table>
-              <TableHeader><TableRow><TableHead>Student</TableHead><TableHead>Route</TableHead><TableHead>Vehicle</TableHead><TableHead>Frequency</TableHead><TableHead>Monthly Fee</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>Student</TableHead><TableHead>Class</TableHead><TableHead>Route</TableHead><TableHead>Vehicle</TableHead><TableHead>Frequency</TableHead><TableHead>Monthly Fee</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
               <TableBody>
-                {(assignments ?? []).map((a) => (
-                  <TableRow key={a.id}>
-                    <TableCell className="font-medium">{a.students?.first_name} {a.students?.last_name} ({a.students?.admission_number})</TableCell>
-                    <TableCell>{a.transport_routes?.route_name}</TableCell>
-                    <TableCell>{a.vehicles?.vehicle_number || "-"}</TableCell>
-                    <TableCell className="capitalize">{a.billing_frequency}</TableCell>
-                    <TableCell className="font-semibold">{formatINR(a.monthly_fee)}</TableCell>
-                    <TableCell><Badge variant={a.status === "active" ? "success" : "secondary"}>{a.status}</Badge></TableCell>
-                  </TableRow>
-                ))}
+                {filteredAssignments.length === 0 ? (
+                  <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-6">No matching student assignments found.</TableCell></TableRow>
+                ) : (
+                  pagedAssignments.map((a) => (
+                    <TableRow key={a.id}>
+                      <TableCell className="font-medium">
+                        {a.sibling_group_label || `${a.students?.first_name || ""} ${a.students?.last_name || ""}`.trim()}
+                        <div className="text-[11px] font-mono text-muted-foreground">{a.students?.admission_number}</div>
+                      </TableCell>
+                      <TableCell><Badge variant="outline" className="text-[10px]">{a.sibling_classes_label || a.students?.classes?.name || "-"}</Badge></TableCell>
+                      <TableCell>{a.transport_routes?.route_name}</TableCell>
+                      <TableCell>{a.vehicles?.vehicle_number || "-"}</TableCell>
+                      <TableCell className="capitalize">{a.billing_frequency}</TableCell>
+                      <TableCell className="font-semibold">{formatINR(a.monthly_fee)}</TableCell>
+                      <TableCell><Badge variant={a.status === "active" ? "success" : "secondary"}>{a.status}</Badge></TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
+            <PaginationBar page={assignPage} pageSize={pageSize} total={filteredAssignments.length} onPageChange={setAssignPage} />
           </CardContent></Card>
         </TabsContent>
 
-        <TabsContent value="routes">
+        <TabsContent value="routes" className="space-y-2.5 mt-2">
+          <Card>
+            <CardContent className="p-2.5 flex flex-wrap gap-2.5 items-center">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+                <Input
+                  placeholder="Search route name, starting/ending point, or vehicle..."
+                  className="pl-9 h-9"
+                  value={routeSearch}
+                  onChange={(e) => setRouteSearch(e.target.value)}
+                />
+              </div>
+            </CardContent>
+          </Card>
           <Card><CardContent className="p-0">
             <Table>
               <TableHeader><TableRow><TableHead>Route Name</TableHead><TableHead>From → To</TableHead><TableHead>Vehicle</TableHead><TableHead>Monthly Fee</TableHead></TableRow></TableHeader>
               <TableBody>
-                {(routes ?? []).map((r) => (
-                  <TableRow key={r.id}>
-                    <TableCell className="font-medium">{r.route_name}</TableCell>
-                    <TableCell>{r.starting_point} → {r.ending_point}</TableCell>
-                    <TableCell>{r.vehicles?.vehicle_number || "Unassigned"}</TableCell>
-                    <TableCell className="font-semibold">{formatINR(r.monthly_fee)}</TableCell>
-                  </TableRow>
-                ))}
+                {filteredRoutes.length === 0 ? (
+                  <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground py-6">No matching routes found.</TableCell></TableRow>
+                ) : (
+                  pagedRoutes.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="font-medium">{r.route_name}</TableCell>
+                      <TableCell>{r.starting_point} → {r.ending_point}</TableCell>
+                      <TableCell>{r.vehicles?.vehicle_number || "Unassigned"}</TableCell>
+                      <TableCell className="font-semibold">{formatINR(r.monthly_fee)}</TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
+            <PaginationBar page={routePage} pageSize={pageSize} total={filteredRoutes.length} onPageChange={setRoutePage} />
           </CardContent></Card>
         </TabsContent>
 
-        <TabsContent value="vehicles">
+        <TabsContent value="vehicles" className="space-y-2.5 mt-2">
+          <Card>
+            <CardContent className="p-2.5 flex flex-wrap gap-2.5 items-center">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+                <Input
+                  placeholder="Search vehicle #, type, or driver name..."
+                  className="pl-9 h-9"
+                  value={vehSearch}
+                  onChange={(e) => setVehSearch(e.target.value)}
+                />
+              </div>
+              <Select value={vehStatusFilter} onValueChange={setVehStatusFilter}>
+                <SelectTrigger className="w-36 h-9"><SelectValue placeholder="Status" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="maintenance">Maintenance</SelectItem>
+                  <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </CardContent>
+          </Card>
           <Card><CardContent className="p-0">
             <Table>
               <TableHeader><TableRow><TableHead>Vehicle #</TableHead><TableHead>Type</TableHead><TableHead>Capacity</TableHead><TableHead>Driver</TableHead><TableHead>Insurance Exp</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
               <TableBody>
-                {(vehicles ?? []).map((v) => (
-                  <TableRow key={v.id}>
-                    <TableCell className="font-mono font-medium">{v.vehicle_number}</TableCell>
-                    <TableCell>{v.vehicle_type}</TableCell>
-                    <TableCell>{v.seating_capacity} seats</TableCell>
-                    <TableCell>{v.drivers?.full_name || "Unassigned"}</TableCell>
-                    <TableCell>{formatDateIST(v.insurance_expiry)}</TableCell>
-                    <TableCell><Badge variant={v.status === "active" ? "success" : "warning"}>{v.status}</Badge></TableCell>
-                  </TableRow>
-                ))}
+                {filteredVehicles.length === 0 ? (
+                  <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-6">No matching vehicles found.</TableCell></TableRow>
+                ) : (
+                  pagedVehicles.map((v) => (
+                    <TableRow key={v.id}>
+                      <TableCell className="font-mono font-medium">{v.vehicle_number}</TableCell>
+                      <TableCell>{v.vehicle_type}</TableCell>
+                      <TableCell>{v.seating_capacity} seats</TableCell>
+                      <TableCell>{v.drivers?.full_name || "Unassigned"}</TableCell>
+                      <TableCell>{formatDateIST(v.insurance_expiry)}</TableCell>
+                      <TableCell><Badge variant={v.status === "active" ? "success" : "warning"}>{v.status}</Badge></TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
+            <PaginationBar page={vehPage} pageSize={pageSize} total={filteredVehicles.length} onPageChange={setVehPage} />
           </CardContent></Card>
         </TabsContent>
 
-        <TabsContent value="drivers">
+        <TabsContent value="drivers" className="space-y-2.5 mt-2">
+          <Card>
+            <CardContent className="p-2.5 flex flex-wrap gap-2.5 items-center">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-2.5" />
+                <Input
+                  placeholder="Search driver name, mobile, or license #..."
+                  className="pl-9 h-9"
+                  value={driverSearch}
+                  onChange={(e) => setDriverSearch(e.target.value)}
+                />
+              </div>
+              <Select value={driverStatusFilter} onValueChange={setDriverStatusFilter}>
+                <SelectTrigger className="w-36 h-9"><SelectValue placeholder="Status" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </CardContent>
+          </Card>
           <Card><CardContent className="p-0">
             <Table>
               <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Mobile</TableHead><TableHead>License #</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
               <TableBody>
-                {(drivers ?? []).map((d) => (
-                  <TableRow key={d.id}>
-                    <TableCell className="font-medium">{d.full_name}</TableCell>
-                    <TableCell>{d.mobile}</TableCell>
-                    <TableCell className="font-mono text-xs">{d.license_number}</TableCell>
-                    <TableCell><Badge variant="success">{d.status}</Badge></TableCell>
-                  </TableRow>
-                ))}
+                {filteredDrivers.length === 0 ? (
+                  <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground py-6">No matching drivers found.</TableCell></TableRow>
+                ) : (
+                  pagedDrivers.map((d) => (
+                    <TableRow key={d.id}>
+                      <TableCell className="font-medium">{d.full_name}</TableCell>
+                      <TableCell>{d.mobile}</TableCell>
+                      <TableCell className="font-mono text-xs">{d.license_number}</TableCell>
+                      <TableCell><Badge variant="success">{d.status}</Badge></TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
+            <PaginationBar page={driverPage} pageSize={pageSize} total={filteredDrivers.length} onPageChange={setDriverPage} />
           </CardContent></Card>
         </TabsContent>
       </Tabs>

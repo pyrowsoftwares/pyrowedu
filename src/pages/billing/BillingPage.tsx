@@ -10,7 +10,6 @@ import { formatINR, formatDateIST, formatDateTimeIST, todayIST, downloadCSV } fr
 import { downloadInvoicePDF, printInvoicePDF, downloadReceiptPDF } from "@/services/pdf";
 import { PyrowLogo } from "@/components/common/PyrowLogo";
 import { PageHeader, LoadingSkeleton, EmptyState, StatCard, StatusBadge } from "@/components/common/PagePrimitives";
-import { FinanceNav } from "@/components/common/FinanceNav";
 import { StudentCombobox } from "@/components/common/StudentCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -246,7 +245,6 @@ export function BillingPage() {
 
   return (
     <div className="space-y-6">
-      <FinanceNav />
       <PageHeader
         title="Billing & Invoices"
         description="Generate School Fee, Van Fee, or Combined Invoices with PDF download and print."
@@ -414,7 +412,7 @@ export function BillingPage() {
           {viewInvoice && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-muted/40 border border-border">
-                <PyrowLogo size={36} subtitle={school?.name || "Pyrow School"} />
+                <PyrowLogo size={44} subtitle={school?.name || "PyrowEdu Pro"} />
                 <div className="text-right text-xs text-muted-foreground">
                   <p>Date: <strong className="text-foreground">{formatDateIST(viewInvoice.invoice_date)}</strong></p>
                   <p>Due: <strong className="text-foreground">{formatDateIST(viewInvoice.due_date)}</strong></p>

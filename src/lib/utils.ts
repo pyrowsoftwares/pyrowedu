@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import * as XLSX from "xlsx";
+import XLSX from "xlsx-js-style";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -67,6 +67,44 @@ export function exportToExcel<T extends Record<string, unknown>>(
   sheetName = "Data"
 ) {
   const worksheet = XLSX.utils.json_to_sheet(rows);
+  const ref = worksheet["!ref"];
+  if (ref) {
+    const range = XLSX.utils.decode_range(ref);
+    const border = {
+      top: { style: "thin", color: { rgb: "CBD5E1" } },
+      bottom: { style: "thin", color: { rgb: "CBD5E1" } },
+      left: { style: "thin", color: { rgb: "CBD5E1" } },
+      right: { style: "thin", color: { rgb: "CBD5E1" } },
+    };
+    const cols: Array<{ wch: number }> = [];
+    for (let C = range.s.c; C <= range.e.c; C++) {
+      let maxLen = 10;
+      for (let R = range.s.r; R <= range.e.r; R++) {
+        const addr = XLSX.utils.encode_cell({ r: R, c: C });
+        const cell = worksheet[addr];
+        if (!cell) continue;
+        const txt = String(cell.v ?? "");
+        if (txt.length + 2 > maxLen) maxLen = Math.min(txt.length + 3, 40);
+        if (R === 0) {
+          cell.s = {
+            fill: { fgColor: { rgb: "1D4ED8" } },
+            font: { bold: true, color: { rgb: "FFFFFF" }, sz: 11 },
+            alignment: { horizontal: "center", vertical: "center", wrapText: true },
+            border,
+          };
+        } else {
+          cell.s = {
+            border,
+            alignment: { vertical: "center" },
+            fill: R % 2 === 0 ? { fgColor: { rgb: "F8FAFC" } } : undefined,
+          };
+        }
+      }
+      cols.push({ wch: maxLen });
+    }
+    worksheet["!cols"] = cols;
+    worksheet["!rows"] = [{ hpt: 24 }];
+  }
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   XLSX.writeFile(workbook, `${fileName}.xlsx`);

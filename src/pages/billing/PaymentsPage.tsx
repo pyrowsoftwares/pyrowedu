@@ -9,7 +9,6 @@ import type { Payment } from "@/types/database";
 import { formatINR, formatDateTimeIST, todayIST, downloadCSV } from "@/lib/utils";
 import { downloadReceiptPDF } from "@/services/pdf";
 import { PageHeader, LoadingState, EmptyState, StatCard } from "@/components/common/PagePrimitives";
-import { FinanceNav } from "@/components/common/FinanceNav";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -108,7 +107,6 @@ export function PaymentsPage() {
 
   return (
     <div className="space-y-6">
-      <FinanceNav />
       <PageHeader
         title="Payments & Receipts"
         description="Immutable payment history, receipt PDF downloads, and controlled refund processing."

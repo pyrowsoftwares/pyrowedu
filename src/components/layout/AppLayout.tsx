@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Outlet } from "react-router-dom";
 import { AppSidebar } from "./AppSidebar";
 import { AppNavbar } from "./AppNavbar";
+import { PyrowBadge } from "@/components/common/PyrowBadge";
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -29,13 +30,13 @@ export function AppLayout() {
           onOpenMobile={() => setMobileOpen(true)}
         />
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-3 lg:px-4 lg:py-3 w-full">
           <Outlet />
         </main>
 
-        <footer className="px-6 py-3 border-t border-border text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-2 no-print">
-          <span>PyrowEdu Pro — Smart School Management, Simplified.</span>
-          <span>Powered by Supabase & PostgreSQL</span>
+        <footer className="px-4 py-2 border-t border-border text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2 no-print">
+          <span>© {new Date().getFullYear()} PyrowEdu Pro — Smart School Management, Simplified.</span>
+          <PyrowBadge prefix="Powered by" suffix="" size={15} />
         </footer>
       </div>
     </div>

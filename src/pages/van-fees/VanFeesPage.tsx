@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -7,8 +7,9 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import type { VanFeeRecord } from "@/types/database";
 import { formatINR, formatDateIST } from "@/lib/utils";
-import { PageHeader, LoadingSkeleton, StatCard, EmptyState, StatusBadge } from "@/components/common/PagePrimitives";
-import { FinanceNav } from "@/components/common/FinanceNav";
+import { PageHeader, LoadingSkeleton, StatCard, EmptyState, StatusBadge, PaginationBar } from "@/components/common/PagePrimitives";
+import { VanFeeMatrix } from "@/pages/van-fees/VanFeeMatrix";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,6 +39,8 @@ export function VanFeesPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [routeFilter, setRouteFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
 
   const { data: routes } = useQuery({
     queryKey: ["transport-routes-mini"],
@@ -132,6 +135,15 @@ export function VanFeesPage() {
     });
   }, [vanFees, search]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, routeFilter, filterMonth, filterYear]);
+
+  const paginatedVanFees = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredVanFees.slice(start, start + pageSize);
+  }, [filteredVanFees, page]);
+
   const collected = filteredVanFees.reduce((s, r) => s + Number(r.paid_amount), 0);
   const pending = filteredVanFees
     .filter((r) => r.status !== "waived")
@@ -144,8 +156,7 @@ export function VanFeesPage() {
       : `${MONTHS[parseInt(filterMonth, 10) - 1]}${filterYear === "all" ? "" : ` ${filterYear}`}`;
 
   return (
-    <div className="space-y-6">
-      <FinanceNav />
+    <div className="space-y-2.5">
       <PageHeader
         title="Van Fees"
         description="Track month-wise transport fees separately from school fees."
@@ -159,7 +170,18 @@ export function VanFeesPage() {
         }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <Tabs defaultValue="matrix" className="space-y-2.5">
+        <TabsList>
+          <TabsTrigger value="matrix">Yearly Matrix (JUN–MAR)</TabsTrigger>
+          <TabsTrigger value="monthly">Monthly List & Filters</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="matrix" className="mt-2">
+          <VanFeeMatrix canManage={canManage} />
+        </TabsContent>
+
+        <TabsContent value="monthly" className="space-y-2.5 mt-2">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <StatCard title="Students Using Transport" value={activeTransportCount ?? 0} icon={<Users className="h-5 w-5" />} />
         <StatCard title={`${periodTitle} Collection`} value={formatINR(collected)} icon={<IndianRupee className="h-5 w-5" />} trendColor="text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" />
         <StatCard title={`${periodTitle} Pending`} value={formatINR(pending)} icon={<Bus className="h-5 w-5" />} trendColor="text-amber-600 dark:text-amber-400 bg-amber-500/10" />
@@ -236,7 +258,7 @@ export function VanFeesPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredVanFees.map((v) => (
+                {paginatedVanFees.map((v) => (
                   <TableRow key={v.id}>
                     <TableCell className="font-medium">
                       {v.students?.first_name} {v.students?.last_name}
@@ -291,8 +313,16 @@ export function VanFeesPage() {
               </TableBody>
             </Table>
           )}
+          <PaginationBar
+            page={page}
+            pageSize={pageSize}
+            total={filteredVanFees.length}
+            onPageChange={setPage}
+          />
         </CardContent>
       </Card>
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={genOpen} onOpenChange={setGenOpen}>
         <DialogContent>

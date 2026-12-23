@@ -80,7 +80,7 @@ export function StudentProfileModal({
     queryFn: async () => {
       const { data, error } = await supabase
         .from("student_fee_assignments")
-        .select("*")
+        .select("*, fee_installments(id, installment_number, title, due_date, amount, paid_amount, paid_date, status)")
         .eq("student_id", student!.id)
         .order("created_at", { ascending: false });
       if (error) throw error;
@@ -186,7 +186,84 @@ export function StudentProfileModal({
 
   const schoolFeePending = (schoolFees ?? []).reduce((s, f) => s + Number(f.balance_amount), 0);
   const vanFeePending = (vanFees ?? []).reduce((s, v) => s + Number(v.balance_amount), 0);
-  const totalPaid = (payments ?? []).reduce((s, p) => s + Number(p.amount), 0);
+
+  // Build unified payment history combining formal receipts + school fee term installments + paid van fee records
+  type UnifiedPaymentRow = {
+    id: string;
+    date: string | null;
+    ref: string;
+    category: string;
+    method: string;
+    amount: number;
+    status: string;
+  };
+
+  const formalRows: UnifiedPaymentRow[] = (payments ?? []).map((p) => {
+    const recs = p.receipts as Array<{ receipt_number: string }> | null;
+    return {
+      id: `pay-${p.id}`,
+      date: p.payment_date,
+      ref: recs?.[0]?.receipt_number || "-",
+      category: "Billing Payment",
+      method: String(p.payment_method || "-").replace("_", " ").toUpperCase(),
+      amount: Number(p.amount || 0),
+      status: p.status,
+    };
+  });
+
+  const termRows: UnifiedPaymentRow[] = [];
+  for (const fee of schoolFees ?? []) {
+    const insts = (fee as unknown as {
+      fee_installments?: Array<{
+        id: string;
+        installment_number: number;
+        title: string;
+        paid_amount: number;
+        paid_date: string | null;
+        status: string;
+      }>;
+    }).fee_installments ?? [];
+    for (const inst of insts) {
+      if (Number(inst.paid_amount || 0) > 0) {
+        termRows.push({
+          id: `term-${inst.id}`,
+          date: inst.paid_date,
+          ref: inst.title,
+          category: "School Fee",
+          method: "LEDGER",
+          amount: Number(inst.paid_amount || 0),
+          status: "paid",
+        });
+      }
+    }
+  }
+
+  const vanPaidRows: UnifiedPaymentRow[] = (vanFees ?? [])
+    .filter((v) => Number(v.paid_amount || 0) > 0)
+    .map((v) => ({
+      id: `van-${v.id}`,
+      date: v.due_date,
+      ref: v.billing_period_label,
+      category: "Van Fee",
+      method: "TRANSPORT",
+      amount: Number(v.paid_amount || 0),
+      status: v.status,
+    }));
+
+  const unifiedPayments: UnifiedPaymentRow[] = [
+    ...formalRows,
+    ...(formalRows.length === 0 ? termRows : []),
+    ...(formalRows.length === 0 ? vanPaidRows : []),
+  ].sort((a, b) => {
+    const da = a.date ? new Date(a.date).getTime() : 0;
+    const db = b.date ? new Date(b.date).getTime() : 0;
+    return db - da;
+  });
+
+  const totalPaid =
+    formalRows.length > 0
+      ? formalRows.reduce((s, p) => s + p.amount, 0)
+      : termRows.reduce((s, p) => s + p.amount, 0) + vanPaidRows.reduce((s, p) => s + p.amount, 0);
   const presentDays = (attendance ?? []).filter((a) => a.status === "present" || a.status === "late").length;
 
   return (
@@ -413,23 +490,30 @@ export function StudentProfileModal({
 
           <TabsContent value="payments">
             <Table>
-              <TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Receipt #</TableHead><TableHead>Method</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Category</TableHead>
+                  <TableHead>Ref / Term / Month</TableHead>
+                  <TableHead>Method</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
               <TableBody>
-                {(payments ?? []).length === 0 ? (
-                  <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-6">No payments recorded</TableCell></TableRow>
+                {unifiedPayments.length === 0 ? (
+                  <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-6">No payments recorded</TableCell></TableRow>
                 ) : (
-                  (payments ?? []).map((p) => {
-                    const recs = p.receipts as Array<{ receipt_number: string }> | null;
-                    return (
-                      <TableRow key={p.id}>
-                        <TableCell>{formatDateIST(p.payment_date)}</TableCell>
-                        <TableCell className="font-mono text-xs">{recs?.[0]?.receipt_number || "-"}</TableCell>
-                        <TableCell className="uppercase text-xs">{p.payment_method}</TableCell>
-                        <TableCell className="text-right font-semibold">{formatINR(p.amount)}</TableCell>
-                        <TableCell><StatusBadge status={p.status} /></TableCell>
-                      </TableRow>
-                    );
-                  })
+                  unifiedPayments.map((p) => (
+                    <TableRow key={p.id}>
+                      <TableCell>{p.date ? formatDateIST(p.date) : "-"}</TableCell>
+                      <TableCell className="text-xs font-medium">{p.category}</TableCell>
+                      <TableCell className="font-mono text-xs">{p.ref}</TableCell>
+                      <TableCell className="uppercase text-xs text-muted-foreground">{p.method}</TableCell>
+                      <TableCell className="text-right font-semibold text-emerald-700 dark:text-emerald-400">{formatINR(p.amount)}</TableCell>
+                      <TableCell><StatusBadge status={p.status} /></TableCell>
+                    </TableRow>
+                  ))
                 )}
               </TableBody>
             </Table>

@@ -188,6 +188,19 @@ export interface FeeStructure {
   }>;
 }
 
+export interface FeeInstallment {
+  id: string;
+  school_id: string;
+  student_fee_assignment_id: string;
+  installment_number: number;
+  title: string;
+  due_date: string;
+  amount: number;
+  paid_amount: number;
+  paid_date: string | null;
+  status: "pending" | "partial" | "paid" | "overdue";
+}
+
 export interface StudentFeeAssignment {
   id: string;
   school_id: string;
@@ -205,12 +218,19 @@ export interface StudentFeeAssignment {
   balance_amount: number;
   due_date: string | null;
   status: "pending" | "partial" | "paid" | "overdue" | "waived";
+  old_balance_amount?: number;
+  fee_tag?: string | null;
+  account_closed_date?: string | null;
+  ledger_notes?: string | null;
+  fee_installments?: FeeInstallment[];
   students?: {
     id: string;
     admission_number: string;
     first_name: string;
     last_name: string;
-    classes?: { name: string } | null;
+    roll_number?: string | null;
+    class_id?: string | null;
+    classes?: { id?: string; name: string; display_order?: number } | null;
     sections?: { name: string } | null;
   };
 }
@@ -278,6 +298,8 @@ export interface TransportAssignment {
   start_date: string;
   end_date: string | null;
   status: "active" | "inactive";
+  sibling_group_label?: string | null;
+  sibling_classes_label?: string | null;
   students?: {
     id: string;
     admission_number: string;
