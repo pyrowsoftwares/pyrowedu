@@ -342,7 +342,7 @@ export async function printInvoicePDF(
   const doc = buildInvoicePDF(invoice, school, payments, logoDataUrl);
   doc.autoPrint();
   const blobUrl = doc.output("bloburl");
-  window.open(blobUrl, "_blank");
+  window.open(blobUrl, "_blank", "noopener,noreferrer");
 }
 
 export async function downloadReceiptPDF(
@@ -600,7 +600,7 @@ export async function printLedgerInvoicePDF(
   const doc = buildLedgerInvoicePDF(assignment, school, academicYearLabel, logoDataUrl);
   doc.autoPrint();
   const blobUrl = doc.output("bloburl");
-  window.open(blobUrl, "_blank");
+  window.open(blobUrl, "_blank", "noopener,noreferrer");
 }
 
 export async function downloadLedgerInvoicePDF(
@@ -726,7 +726,7 @@ export async function printVanFeeStatementPDF(
   const doc = buildVanFeeStatementPDF(ta, vanFees, startYear, school, logoDataUrl);
   doc.autoPrint();
   const blobUrl = doc.output("bloburl");
-  window.open(blobUrl, "_blank");
+  window.open(blobUrl, "_blank", "noopener,noreferrer");
 }
 
 export async function downloadVanFeeStatementPDF(

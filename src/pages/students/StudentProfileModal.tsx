@@ -476,7 +476,7 @@ export function StudentProfileModal({
                     size="sm"
                     onClick={async () => {
                       const url = await getSignedFileUrl("student-documents", doc.file_path);
-                      if (url) window.open(url, "_blank");
+                      if (url) window.open(url, "_blank", "noopener,noreferrer");
                       else toast.error("Could not generate download link");
                     }}
                   >
